@@ -1,4 +1,4 @@
-"""Staged preparation must preserve task semantics and require explicit signoff."""
+"""Staged preparation must preserve task semantics and execute automatically."""
 from __future__ import annotations
 
 from copy import deepcopy
@@ -27,7 +27,7 @@ def _request(*groups: list[dict]) -> dict:
 
 def _fake_solve(request: dict) -> dict:
     # Minimal deterministic solver stub: unit tests check the partition and
-    # confirmation gate; actual CP-SAT validity is tested on a real OR-Tools
+    # automatic staging; actual CP-SAT validity is tested on a real OR-Tools
     # machine by backend/tests/test_staged_api.py.
     seconds = sum(t['duration_sec'] for t in request['tasks'])
     return {'schedule_id': request['request_id'] + '_schedule',
@@ -57,41 +57,29 @@ def test_official_24_hour_freeze_separates_without_editing_original_tasks():
     assert original == before  # No silent removal or completed-state mutation.
 
 
-def test_not_confirmed_means_preview_cannot_start_or_enter_execution():
+def test_advance_plan_is_executable_without_manual_confirmation():
     request = _request(_tasks('5c8646fe98d5bc7e184a90bc'))
-    preview, executable = build_staged_plan(request, [], _fake_solve)
-    assert preview['status'] == 'PREPARATION_REQUIRED'
-    assert preview['can_start_main'] is False
-    assert executable is None
-    assert preview['executable_main_request'] is None
-    assert preview['pending_advance_task_ids'] == preview['advance_task_ids']
-    assert preview['timing']['main_makespan_sec'] < 86400
-    assert preview['timing']['advance_makespan_sec'] >= 86400
-    assert preview['timing']['total_elapsed_sec'] == (
-        preview['timing']['advance_makespan_sec'] + preview['timing']['main_makespan_sec']
+    plan, executable = build_staged_plan(request, _fake_solve)
+    assert plan['status'] == 'READY'
+    assert plan['can_start_main'] is True
+    assert plan['executable_main_request'] == executable
+    assert 'pending_advance_task_ids' not in plan
+    assert 'review_required' not in plan
+    assert plan['timing']['main_makespan_sec'] < 86400
+    assert plan['timing']['advance_makespan_sec'] >= 86400
+    assert plan['timing']['total_elapsed_sec'] == (
+        plan['timing']['advance_makespan_sec'] + plan['timing']['main_makespan_sec']
     )
-    assert preview['timing']['total_elapsed_sec'] >= 86400  # No 24-hour hold disappears.
-    assert preview['timing']['main_start_offset_sec'] == preview['timing']['advance_makespan_sec']
-    assert preview['timing']['total_finish_offset_sec'] == preview['timing']['total_elapsed_sec']
-    target = datetime.fromisoformat(preview['timing']['target_ready_at'])
-    advance_start = datetime.fromisoformat(preview['timing']['suggested_advance_start_at'])
-    main_start = datetime.fromisoformat(preview['timing']['suggested_main_start_at'])
-    assert int((target - advance_start).total_seconds()) == preview['timing']['total_elapsed_sec']
-    assert int((target - main_start).total_seconds()) == preview['timing']['main_makespan_sec']
-
-    partial, executable = build_staged_plan(request, preview['advance_task_ids'][:1], _fake_solve)
-    assert not partial['can_start_main'] and executable is None
-
-    confirmed, executable = build_staged_plan(request, preview['advance_task_ids'], _fake_solve)
-    assert confirmed['status'] == 'READY'
-    assert confirmed['can_start_main']
-    # Even after the user confirms completed advance work, original planning
-    # history still includes the full 24-hour hold in the total.
-    assert confirmed['timing']['total_elapsed_sec'] == preview['timing']['total_elapsed_sec']
-    assert executable is not None
-    assert confirmed['executable_main_request'] == executable
-    assert len(executable['tasks']) == len(confirmed['main_schedule']['tasks'])
-    assert all(t['task_id'] not in preview['advance_task_ids'] for t in executable['tasks'])
+    assert plan['timing']['total_elapsed_sec'] >= 86400  # No 24-hour hold disappears.
+    assert plan['timing']['main_start_offset_sec'] == plan['timing']['advance_makespan_sec']
+    assert plan['timing']['total_finish_offset_sec'] == plan['timing']['total_elapsed_sec']
+    target = datetime.fromisoformat(plan['timing']['target_ready_at'])
+    advance_start = datetime.fromisoformat(plan['timing']['suggested_advance_start_at'])
+    main_start = datetime.fromisoformat(plan['timing']['suggested_main_start_at'])
+    assert int((target - advance_start).total_seconds()) == plan['timing']['total_elapsed_sec']
+    assert int((target - main_start).total_seconds()) == plan['timing']['main_makespan_sec']
+    assert len(executable['tasks']) == len(plan['main_schedule']['tasks'])
+    assert all(t['task_id'] not in plan['advance_task_ids'] for t in executable['tasks'])
 
 
 def test_overall_elapsed_uses_parallel_phase_makespans_without_erasing_cold_hold():
@@ -107,7 +95,7 @@ def test_overall_elapsed_uses_parallel_phase_makespans_without_erasing_cold_hold
             'tasks': [{'task_id': t['task_id']} for t in stage_request['tasks']],
         }
 
-    preview, _ = build_staged_plan(request, [], parallel_stage_stub)
+    preview, _ = build_staged_plan(request, parallel_stage_stub)
     timing = preview['timing']
     assert timing['advance_makespan_sec'] >= 86400
     assert timing['total_elapsed_sec'] == (
@@ -128,7 +116,7 @@ def test_no_advance_returns_original_request_without_fake_completion():
     part = partition_staged_request(request)
     assert part.advance_request is None
     assert part.main_request == request
-    summary, original = build_staged_plan(request, [], _fake_solve)
+    summary, original = build_staged_plan(request, _fake_solve)
     assert summary['status'] == 'READY'
     assert summary['advance_schedule'] is None
     assert summary['timing']['advance_makespan_sec'] == 0
@@ -137,22 +125,14 @@ def test_no_advance_returns_original_request_without_fake_completion():
     assert original == request
 
 
-def test_ambiguous_overnight_hold_blocks_automatic_execution():
+def test_ambiguous_overnight_hold_stays_in_main_plan_without_confirmation():
     request = _request(_tasks('65f7f4ee85eb6c79dfb992ff'))
-    preview, executable = build_staged_plan(request, [], _fake_solve)
-    assert preview['status'] == 'NEEDS_REVIEW'
-    assert not preview['can_start_main']
-    assert preview['review_required']
-    assert executable is None
-
-
-def test_invalid_confirmation_cannot_bypass_advance_work():
-    request = _request(_tasks('5c8646fe98d5bc7e184a90bc'))
-    with pytest.raises(ValueError, match='outside'):
-        build_staged_plan(request, ['unknown'], _fake_solve)
-    ids = partition_staged_request(request).advance_task_ids
-    with pytest.raises(ValueError, match='unique'):
-        build_staged_plan(request, [ids[0], ids[0]], _fake_solve)
+    plan, executable = build_staged_plan(request, _fake_solve)
+    assert plan['status'] == 'READY'
+    assert plan['can_start_main'] is True
+    assert plan['advance_task_ids'] == []
+    assert 'review_required' not in plan
+    assert executable is not None
 
 
 def test_backward_dependency_forbids_staging():
@@ -168,10 +148,10 @@ def test_solver_failure_in_either_stage_does_not_return_executable_request():
     def fail_first(r: dict) -> dict:
         return {'solver': {'status': 'UNKNOWN'}, 'validation': {'valid': False}}
     with pytest.raises(StagedSolveError, match='advance'):
-        build_staged_plan(request, [], fail_first)
+        build_staged_plan(request, fail_first)
     def fail_main(r: dict) -> dict:
         if r['request_id'].endswith('_main'):
             return {'solver': {'status': 'INFEASIBLE'}, 'validation': {'valid': False}}
         return _fake_solve(r)
     with pytest.raises(StagedSolveError, match='main'):
-        build_staged_plan(request, [], fail_main)
+        build_staged_plan(request, fail_main)

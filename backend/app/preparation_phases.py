@@ -5,8 +5,9 @@ completed or moved in the actual solver by this module. A later scheduling Fix
 may use these *hints* to separate advance work from the day-of cooking plan.
 
 Explicit multi-hour cold-storage holds with a recoverable task boundary can
-be classified automatically. Vague long holds are flagged for confirmation,
-not assigned a made-up number of hours or silently marked finished.
+be classified automatically. Vague long holds are kept in the main cooking
+stage instead of being auto-advanced, and are reported internally as review
+cues; the product no longer asks the user to confirm them.
 """
 from __future__ import annotations
 

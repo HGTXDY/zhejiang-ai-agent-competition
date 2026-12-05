@@ -1,13 +1,10 @@
-"""Opt-in, two-stage *product* planning for recipes with advance cold holds.
+"""Automatic two-stage planning for recipes with advance cold holds.
 
 The official /v1/schedules contract, CP-SAT objective and event/replan semantics
-are unchanged. A confirmed advance phase is a user assertion, never an inferred
-COMPLETED task. Before confirmation the main plan is a preview, not executable.
-
-Both stages are solved independently and are executed sequentially; their
-resources can therefore never overlap. V1 dependencies crossing the boundary
-are fulfilled only by the explicit confirmation gate. This module does not
-change official source recipes or shorten any task duration.
+are unchanged. Advance work is detected and scheduled automatically; the main
+plan is executable without a user confirmation gate. Both stages are still
+reported separately so the UI can show the real elapsed time and the advance
+preparation timeline.
 """
 from __future__ import annotations
 
@@ -127,23 +124,17 @@ def _stage_timing(request: dict[str, Any], advance_sec: int, main_sec: int) -> d
 
 def build_staged_plan(
     request: dict[str, Any],
-    confirmed_advance_task_ids: list[str],
     solve: Callable[[dict[str, Any]], dict[str, Any]],
-) -> tuple[dict[str, Any], dict[str, Any] | None]:
-    """Return staged preview and (only when permitted) executable main request.
+) -> tuple[dict[str, Any], dict[str, Any]]:
+    """Return the staged plan and an executable main request.
 
-    The caller validates the original request and confirmations before calling.
-    A failed stage solve aborts the whole operation; nothing is stored. The
-    official solver remains responsible for all hard constraints and objective
-    quality inside each phase.
+    The advance phase is detected automatically; the main plan is executable
+    immediately, without a user confirmation step. A failed stage solve aborts
+    the whole operation; nothing is stored. The official solver remains
+    responsible for all hard constraints and objective quality inside each
+    phase.
     """
     partition = partition_staged_request(request)
-    advance_set = set(partition.advance_task_ids)
-    confirmed = set(confirmed_advance_task_ids)
-    if confirmed - advance_set:
-        raise ValueError("Confirmed task IDs contain tasks outside the advance plan")
-    if len(confirmed) != len(confirmed_advance_task_ids):
-        raise ValueError("Confirmed task IDs must be unique")
 
     advanced_result = solve(partition.advance_request) if partition.advance_request else None
     main_result = solve(partition.main_request)
@@ -153,26 +144,20 @@ def build_staged_plan(
             raise StagedSolveError(stage, result)
 
     required = list(partition.advance_task_ids)
-    pending = [task_id for task_id in required if task_id not in confirmed]
-    review = list(partition.review_required)
-    ready = not pending and not review
-    status = "NEEDS_REVIEW" if review else ("PREPARATION_REQUIRED" if pending else "READY")
     advance_makespan = advanced_result["metrics"]["makespan_sec"] if advanced_result else 0
     main_makespan = main_result["metrics"]["makespan_sec"]
     result = {
         "schema_version": "1.0",
         "request_id": request["request_id"],
-        "status": status,
-        "can_start_main": ready,
+        "status": "READY",
+        "can_start_main": True,
         "advance_task_ids": required,
-        "pending_advance_task_ids": pending,
-        "review_required": review,
         "advance_schedule": advanced_result,
-        "main_schedule": main_result,  # PREVIEW until all advance tasks confirmed.
-        "executable_main_request": partition.main_request if ready else None,
+        "main_schedule": main_result,
+        "executable_main_request": partition.main_request,
         "timing": _stage_timing(request, advance_makespan, main_makespan),
     }
-    return result, partition.main_request if ready else None
+    return result, partition.main_request
 
 
 class StagedSolveError(Exception):

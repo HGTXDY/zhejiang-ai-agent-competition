@@ -120,8 +120,8 @@ it('HTTP: kitchen configuration reaches the real schedule request and the genera
     if (path === '/schedules/staged') {
       initialRequest = body.schedule_request
       return json({ schema_version: '1.0', request_id: initialRequest.request_id,
-        status: 'READY', can_start_main: true, advance_task_ids: [], pending_advance_task_ids: [],
-        review_required: [], advance_schedule: null,
+        status: 'READY', can_start_main: true, advance_task_ids: [],
+        advance_schedule: null,
         main_schedule: { ...schedule, request_id: initialRequest.request_id },
         executable_main_request: initialRequest,
         timing: { target_ready_at: initialRequest.device_config.target_ready_at,
@@ -167,15 +167,18 @@ it('HTTP: kitchen configuration reaches the real schedule request and the genera
   expect(parseUrls.every(url => !url.includes('provider=llm'))).toBe(true)
   expect(fetcher.mock.calls.filter(([url]) => new URL(String(url)).pathname === '/schedules/staged')).toHaveLength(1)
   const result = within(screen.getByRole('region', { name: '排程结果确认' }))
+  const tomorrow = new Date()
+  tomorrow.setDate(tomorrow.getDate() + 1)
+  const tomorrowLabel = `${tomorrow.getMonth() + 1}月${tomorrow.getDate()}日`
   expect(result.getByText('建议开始')).toBeInTheDocument()
   // Suggested start keeps the day too, so a deadline that is not today is never
   // mistaken for a same-day clock time.
-  expect(result.getByText('10月10日 12:17')).toBeInTheDocument()
+  expect(result.getByText(`${tomorrowLabel} 12:17`)).toBeInTheDocument()
   expect(result.getByText('目标开饭')).toBeInTheDocument()
   // The deadline is shown as a full local date + time, not a bare clock time,
   // so the day the user picked is unambiguous on the result page. It appears
   // both as the headline value and in the supporting note.
-  expect(result.getAllByText(/10月\d+日 12:30/).length).toBeGreaterThan(0)
+  expect(result.getAllByText(`${tomorrowLabel} 12:30`).length).toBeGreaterThan(0)
   expect(result.getByText('预计总用时')).toBeInTheDocument()
   expect(result.getByText('13 分钟')).toBeInTheDocument()
   expect(result.getByText('已通过约束校验')).toBeInTheDocument()
@@ -187,7 +190,7 @@ it('HTTP: kitchen configuration reaches the real schedule request and the genera
   expect(fetcher.mock.calls.some(([url]) => String(url).includes('/demo/'))).toBe(false)
 })
 
-it('HTTP: advance preparation is included in total elapsed time and requires explicit confirmation before main execution', async () => {
+it('HTTP: advance preparation is included in total elapsed time and main execution starts without confirmation', async () => {
   vi.stubEnv('VITE_API_MODE', 'http')
   const advanceId = `${ids[0]}_advance`
   let stagedCalls = 0
@@ -213,13 +216,12 @@ it('HTTP: advance preparation is included in total elapsed time and requires exp
       const mainTasks = original.tasks.filter((task: any) => task.task_id !== advanceId)
       const executable = { ...original, request_id: `${original.request_id}_main`, tasks: mainTasks.map((task: any) => ({ ...task, predecessors: task.predecessors.filter((id: string) => id !== advanceId) })) }
       lastMainRequest = executable
-      const done = body.confirmed_advance_task_ids.includes(advanceId)
       return json({ schema_version: '1.0', request_id: original.request_id,
-        status: done ? 'READY' : 'PREPARATION_REQUIRED', can_start_main: done,
-        advance_task_ids: [advanceId], pending_advance_task_ids: done ? [] : [advanceId], review_required: [],
+        status: 'READY', can_start_main: true,
+        advance_task_ids: [advanceId],
         advance_schedule: { ...schedule, request_id: `${original.request_id}_advance`, tasks: [{ ...schedule.tasks[0], task_id: advanceId, dish_id: ids[0], start_offset_sec: 0, end_offset_sec: 86400 }], metrics: { ...schedule.metrics, makespan_sec: 86400 } },
         main_schedule: { ...schedule, request_id: executable.request_id },
-        executable_main_request: done ? executable : null,
+        executable_main_request: executable,
         timing: { target_ready_at: original.device_config.target_ready_at, suggested_advance_start_at: null,
           advance_finish_by: null, suggested_main_start_at: null, advance_makespan_sec: 86400,
           main_makespan_sec: 780, total_elapsed_sec: 87180, advance_start_offset_sec: 0,
@@ -245,21 +247,15 @@ it('HTTP: advance preparation is included in total elapsed time and requires exp
   expect(result.getByText('24 小时 13 分钟')).toBeInTheDocument()
   expect(within(result.getByLabelText('分阶段排程指标')).getByText('24 小时')).toBeInTheDocument()
   expect(result.getByText('13 分钟')).toBeInTheDocument()
-  expect(result.getByRole('button', { name: '开始做饭 →' })).toBeDisabled()
+  expect(result.getByRole('button', { name: '开始做饭 →' })).toBeEnabled()
   const advance = within(result.getByRole('region', { name: '提前准备计划' }))
   expect(advance.getByText('阶段菜0')).toBeInTheDocument()
   expect(advance.getByText('提前冷冻24小时')).toBeInTheDocument()
   expect(advance.queryByText(ids[0])).not.toBeInTheDocument()
   expect(advance.getByText('预计需要 24 小时')).toBeInTheDocument()
-  const confirm = result.getByRole('button', { name: /确认 1 项提前准备已实际完成/ })
-  expect(confirm).toBeDisabled()
-  fireEvent.click(result.getByRole('checkbox'))
-  expect(confirm).toBeEnabled()
-  fireEvent.click(confirm)
-  await screen.findByText('全部提前准备已确认，可以开始正式烹饪')
-  expect(stagedCalls).toBe(2)
+  expect(result.queryByRole('checkbox')).not.toBeInTheDocument()
+  expect(stagedCalls).toBe(1)
   expect(lastMainRequest.tasks.map((task: any) => task.task_id)).not.toContain(advanceId)
-  expect(result.getByRole('button', { name: '开始做饭 →' })).toBeEnabled()
   fireEvent.click(result.getByRole('button', { name: '开始做饭 →' }))
   expect(await screen.findByText('接下来做什么')).toBeInTheDocument()
   expect(fetcher.mock.calls.some(([url]) => new URL(String(url)).pathname === '/schedules')).toBe(false)

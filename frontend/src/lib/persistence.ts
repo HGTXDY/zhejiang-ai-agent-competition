@@ -46,6 +46,14 @@ function isAgentMessage(value: unknown): value is AgentMessage {
   const message = value as Record<string, unknown>
   return (message.role === 'agent' || message.role === 'user') && typeof message.text === 'string'
 }
+function isExecutableStagedPlan(value: unknown): value is StagedPlanResponse {
+  if (!value || typeof value !== 'object') return false
+  const plan = value as Record<string, unknown>
+  // Sessions saved before the confirmation gate was removed may hold a
+  // PREPARATION_REQUIRED preview with no executable main request. Drop those
+  // instead of restoring a plan that can no longer start.
+  return plan.status === 'READY' && plan.can_start_main === true && Boolean(plan.executable_main_request)
+}
 
 export function loadSession(): SessionState | null {
   try {
@@ -53,6 +61,7 @@ export function loadSession(): SessionState | null {
     if (!raw) return null
     const value = JSON.parse(raw) as Record<string, unknown>
     if (!value || typeof value !== 'object') return null
+    const stagedPlan = isExecutableStagedPlan(value.stagedPlan) ? value.stagedPlan : null
     return {
       planningMode: isMode(value.planningMode) ? value.planningMode : 'choose',
       planSource: isSource(value.planSource) ? value.planSource : 'manual',
@@ -64,8 +73,8 @@ export function loadSession(): SessionState | null {
       confirmed: value.confirmed === true,
       schedule: value.schedule && typeof value.schedule === 'object' ? value.schedule as DashboardSchedule : null,
       executionStarted: value.executionStarted === true,
-      stagedPlan: value.stagedPlan && typeof value.stagedPlan === 'object' ? value.stagedPlan as StagedPlanResponse : null,
-      stagedRequest: value.stagedRequest && typeof value.stagedRequest === 'object' ? value.stagedRequest as InitialRequest : null,
+      stagedPlan,
+      stagedRequest: stagedPlan && value.stagedRequest && typeof value.stagedRequest === 'object' ? value.stagedRequest as InitialRequest : null,
     }
   } catch {
     return null

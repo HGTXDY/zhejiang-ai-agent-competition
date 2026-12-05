@@ -81,23 +81,20 @@ function installHarness(options: { withAdvance?: boolean; advanceStart?: string 
         request_id: `${request.request_id}_main`,
         tasks: mainTasks.map((task: any) => ({ ...task, predecessors: task.predecessors.filter((id: string) => id !== ADVANCE_ID) })),
       }
-      const done = advanceTasks.length === 0 || advanceTasks.every((task: any) => confirmedIds.includes(task.task_id))
       const targetReadyAt = request.device_config.target_ready_at
       const advanceMakespan = withAdvance ? 86400 : 0
       const mainMakespan = 780
       return json({
         schema_version: '1.0',
         request_id: request.request_id,
-        status: done ? 'READY' : 'PREPARATION_REQUIRED',
-        can_start_main: done,
+        status: 'READY',
+        can_start_main: true,
         advance_task_ids: advanceTasks.map((task: any) => task.task_id),
-        pending_advance_task_ids: done ? [] : advanceTasks.map((task: any) => task.task_id),
-        review_required: [],
         advance_schedule: withAdvance
           ? { ...schedule, request_id: `${request.request_id}_advance`, tasks: [{ ...schedule.tasks[0], task_id: ADVANCE_ID, dish_id: ids[0], start_offset_sec: 0, end_offset_sec: 86400 }], metrics: { ...schedule.metrics, makespan_sec: advanceMakespan } }
           : null,
         main_schedule: { ...schedule, request_id: executable.request_id },
-        executable_main_request: done ? executable : null,
+        executable_main_request: executable,
         timing: {
           target_ready_at: targetReadyAt,
           suggested_advance_start_at: advanceStart,
@@ -310,9 +307,10 @@ it('7) shows the chosen date on the result page for several different days', asy
   expect(new Date(harness.lastTargetReadyAt()!).getDate()).toBe(15)
 })
 
-it('7b) warns and blocks start when the suggested advance start has already passed', async () => {
+it('7b) warns but still allows start when the suggested advance start has already passed', async () => {
   vi.stubEnv('VITE_API_MODE', 'http')
-  // Freeze was supposed to begin yesterday; the plan cannot be met any more.
+  // Freeze was supposed to begin yesterday; the plan may miss the target time,
+  // but the product no longer blocks execution on a confirmation gate.
   installHarness({ withAdvance: true, advanceStart: '2026-10-08T12:30:00.000Z' })
   await openKitchen()
 
@@ -320,8 +318,7 @@ it('7b) warns and blocks start when the suggested advance start has already pass
   const result = await confirmAndSchedule()
 
   expect(result.getByRole('status')).toHaveTextContent('提前准备开始时间已经过去')
-  // The UI never assumes the work was done for the user.
-  expect(result.getByRole('button', { name: '开始做饭 →' })).toBeDisabled()
+  expect(result.getByRole('button', { name: '开始做饭 →' })).toBeEnabled()
 })
 
 // ---------------------------------------------------------------------------
@@ -342,9 +339,9 @@ it('8) shows a single-phase summary for a recipe with no advance preparation', a
 })
 
 // ---------------------------------------------------------------------------
-// 9 + 10. 提前准备确认门禁
+// 9 + 10. 提前准备自动排程，不再人工确认
 // ---------------------------------------------------------------------------
-it('9+10) blocks main execution until every advance task is confirmed, then allows it', async () => {
+it('9+10) schedules advance work automatically and starts main execution without confirmation', async () => {
   vi.stubEnv('VITE_API_MODE', 'http')
   const harness = installHarness({ withAdvance: true })
   await openKitchen()
@@ -352,19 +349,11 @@ it('9+10) blocks main execution until every advance task is confirmed, then allo
   fireEvent.click(screen.getByRole('button', { name: '明天' }))
   const result = await confirmAndSchedule()
 
-  expect(result.getByRole('button', { name: '开始做饭 →' })).toBeDisabled()
-  const confirm = result.getByRole('button', { name: /确认 1 项提前准备已实际完成/ })
-  expect(confirm).toBeDisabled()
-
-  // A partially ticked list still cannot confirm.
-  fireEvent.click(result.getByRole('checkbox'))
-  expect(confirm).toBeEnabled()
-  fireEvent.click(confirm)
-
-  await screen.findByText('全部提前准备已确认，可以开始正式烹饪')
-  expect(harness.stagedRequests).toHaveLength(2)
-  expect(harness.stagedRequests[1].confirmed_advance_task_ids).toEqual([ADVANCE_ID])
   expect(result.getByRole('button', { name: '开始做饭 →' })).toBeEnabled()
+  expect(result.queryByRole('checkbox')).not.toBeInTheDocument()
+  expect(result.queryByRole('button', { name: /确认 .* 项提前准备/ })).not.toBeInTheDocument()
+  expect(result.getByText('系统自动安排')).toBeInTheDocument()
+  expect(harness.stagedRequests).toHaveLength(1)
 
   fireEvent.click(result.getByRole('button', { name: '开始做饭 →' }))
   expect(await screen.findByText('接下来做什么')).toBeInTheDocument()

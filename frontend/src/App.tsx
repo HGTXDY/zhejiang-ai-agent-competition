@@ -138,7 +138,7 @@ export default function App() {
       if (isHttp && planSource === 'manual') {
         const result = await productApi.createStagedSchedule(selectedIds, kitchen, parsed)
         setStagedPlan(result.plan); setStagedRequest(result.request)
-        if (result.plan.can_start_main && result.plan.executable_main_request) api.setScheduleRequest(result.plan.executable_main_request)
+        if (result.plan.executable_main_request) api.setScheduleRequest(result.plan.executable_main_request)
         setSchedule({ ...result.schedule, target_time: kitchen.target_time, target_ready_at: targetIso ?? undefined, tasks: result.schedule.tasks.map(task => ({ ...task, dish_name: selected.find(recipe => recipe.recipe_id === task.dish_id)?.name })) })
       } else if (isHttp) {
         // Keep the teammate's Agent path on the standard schedule endpoint.
@@ -154,26 +154,11 @@ export default function App() {
       setExecutionStarted(false); setStep('result')
     })
   }
-  async function confirmAdvance(confirmedTaskIds: string[]) {
-    await run(async () => {
-      if (!isHttp || !stagedRequest || !stagedPlan) throw new Error('提前准备信息已失效，请重新生成排程')
-      if (confirmedTaskIds.length !== stagedPlan.advance_task_ids.length ||
-          new Set(confirmedTaskIds).size !== confirmedTaskIds.length ||
-          confirmedTaskIds.some(id => !stagedPlan.advance_task_ids.includes(id))) {
-        throw new Error('请先确认全部提前准备步骤')
-      }
-      const plan = await productApi.confirmStagedSchedule(stagedRequest, confirmedTaskIds)
-      if (!plan.can_start_main || !plan.executable_main_request) throw new Error('仍有未完成或需要核查的提前准备步骤')
-      api.setScheduleRequest(plan.executable_main_request)
-      const schedule = toDashboard(plan.main_schedule, stagedRequest.tasks)
-      setStagedPlan(plan)
-      setSchedule({ ...schedule, target_time: kitchen.target_time, target_ready_at: targetIso ?? undefined, tasks: schedule.tasks.map(task => ({ ...task, dish_name: selected.find(recipe => recipe.recipe_id === task.dish_id)?.name })) })
-    })
-  }
   function startManualExecution() {
     if (isHttp) {
-      if (!stagedPlan?.can_start_main || !stagedPlan.executable_main_request) return
-      // Rehydrate replan context after a reload; preview plans are never executable.
+      if (!stagedPlan?.executable_main_request) return
+      // Rehydrate replan context after a reload; the main request is always
+      // executable now that advance preparation is scheduled automatically.
       api.setScheduleRequest(stagedPlan.executable_main_request)
     }
     setExecutionStarted(true)
@@ -259,7 +244,7 @@ export default function App() {
       {planningMode === 'manual' && step === 'recipes' && <RecipeStep recipes={visibleRecipes} selected={selected} selectedIds={selectedIds} query={query} loading={loading || catalogLoading} onQuery={setQuery} onToggle={toggleRecipe} onExit={() => setPlanningMode('choose')} onNext={() => void continueToKitchen()} />}
       {planningMode === 'manual' && step === 'kitchen' && <KitchenStep kitchen={kitchen} selected={selected} loading={loading} targetIssue={targetIssue} onChange={updateKitchen} onBack={() => setStep('recipes')} onNext={() => void continueToConfirm()} />}
       {planningMode !== 'choose' && step === 'confirm' && <ConfirmStep source={planSource} kitchen={kitchen} targetReadyAt={targetIso} selected={selected} parsed={parsed} confirmed={confirmed} loading={loading} setConfirmed={setConfirmed} onBack={() => setStep(planSource === 'agent' ? 'recipes' : 'kitchen')} onSubmit={() => void createSchedule()} />}
-      {planningMode === 'manual' && manualFlow && step === 'result' && schedule && !executionStarted && <ManualScheduleResult schedule={schedule} selected={selected} targetTime={kitchen.target_time} targetReadyAt={targetIso} loading={loading} staged={stagedPlan} sourceTasks={stagedRequest?.tasks ?? []} requiresStaged={isHttp} onConfirmAdvance={ids => void confirmAdvance(ids)} onRevise={reviseGeneratedPlan} onStart={startManualExecution} />}
+      {planningMode === 'manual' && manualFlow && step === 'result' && schedule && !executionStarted && <ManualScheduleResult schedule={schedule} selected={selected} targetTime={kitchen.target_time} targetReadyAt={targetIso} loading={loading} staged={stagedPlan} sourceTasks={stagedRequest?.tasks ?? []} requiresStaged={isHttp} onRevise={reviseGeneratedPlan} onStart={startManualExecution} />}
       {planningMode === 'agent' && step === 'result' && schedule && !executionStarted && <section className="setup-grid"><div className="setup-main"><div className="compact-heading"><p className="eyebrow">排程成功</p><h2>排程已生成</h2><p className="setup-copy">做饭计划已经准备好。开始后将直接使用刚刚生成的这份排程。</p></div><div className="setup-actions"><button className="secondary" disabled={loading} onClick={reviseGeneratedPlan}>← 返回修改</button><button className="primary" disabled={loading} onClick={() => setExecutionStarted(true)}>开始做饭 →</button></div></div><aside className="selection-panel summary-panel"><p className="eyebrow">本次计划</p><h2>{selected.length} 道菜</h2><div className="summary-row"><span>目标开饭时间</span><b>{formatLocalDateTime(targetIso) ?? kitchen.target_time}</b></div><div className="summary-row"><span>排程编号</span><b>{schedule.schedule_id}</b></div></aside></section>}
     </section>
     {modelSettingsOpen && <ModelSettingsDialog open settings={modelSettings} busy={modelBusy} onClose={() => setModelSettingsOpen(false)} onSave={updateModelSettings} onTest={testModelSettings} onReset={resetModelSettings} />}

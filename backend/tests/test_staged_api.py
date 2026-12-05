@@ -46,7 +46,7 @@ def sample_request():
     }
 
 
-def test_staged_schedule_is_confirmation_gated_and_two_stages_use_real_solver():
+def test_staged_schedule_is_automatically_executable_and_two_stages_use_real_solver():
     state = ScheduleStore()
     client = TestClient(create_app(state))
     request = sample_request()
@@ -54,11 +54,12 @@ def test_staged_schedule_is_confirmation_gated_and_two_stages_use_real_solver():
     response = client.post('/schedules/staged', json={'schedule_request': request})
     assert response.status_code == 200, response.text
     payload = response.json()
-    assert payload['status'] == 'PREPARATION_REQUIRED'
-    assert not payload['can_start_main']
-    assert payload['executable_main_request'] is None
+    assert payload['status'] == 'READY'
+    assert payload['can_start_main']
+    assert payload['executable_main_request'] is not None
+    assert 'pending_advance_task_ids' not in payload
+    assert 'review_required' not in payload
     assert set(payload['advance_task_ids']) == {'prep_meat', 'freeze_meat'}
-    assert payload['pending_advance_task_ids'] == payload['advance_task_ids']
     assert payload['timing']['advance_makespan_sec'] >= 86400
     assert payload['timing']['main_makespan_sec'] < 3600
     assert payload['timing']['total_elapsed_sec'] == (
@@ -69,30 +70,24 @@ def test_staged_schedule_is_confirmation_gated_and_two_stages_use_real_solver():
     assert payload['main_schedule']['metrics']['dependency_violations'] == 0
     assert payload['main_schedule']['metrics']['finish_spread_sec'] <= 600
     assert payload['main_schedule']['solver']['status'] in {'OPTIMAL', 'FEASIBLE'}
-    assert state.get(payload['main_schedule']['schedule_id']) is None  # preview isn't executable
-    assert request == original
-
-    response = client.post('/schedules/staged', json={
-        'schedule_request': request, 'confirmed_advance_task_ids': payload['advance_task_ids']})
-    assert response.status_code == 200, response.text
-    accepted = response.json()
-    assert accepted['can_start_main'] and accepted['status'] == 'READY'
-    assert accepted['executable_main_request'] is not None
-    stored = state.get(accepted['main_schedule']['schedule_id'])
+    stored = state.get(payload['main_schedule']['schedule_id'])
     assert stored is not None
     assert set(t['task_id'] for t in stored['request']['tasks']) == {'cook_meat', 'prep_veg', 'cook_veg', 'cook_rice'}
     assert stored['request']['tasks'][0]['predecessors'] == []
     assert not any(t['task_id'] in {'prep_meat', 'freeze_meat'} for t in stored['schedule']['tasks'])
+    assert request == original
 
 
-def test_stage_endpoint_rejects_forged_confirmations_and_keeps_official_v1_untouched():
+def test_legacy_confirmation_field_is_accepted_but_ignored():
     state = ScheduleStore()
     client = TestClient(create_app(state))
     request = sample_request()
-    forged = client.post('/schedules/staged', json={
+    response = client.post('/schedules/staged', json={
         'schedule_request': request, 'confirmed_advance_task_ids': ['not_in_this_recipe']})
-    assert forged.status_code == 422
-    assert forged.json()['error']['code'] == 'INVALID_INPUT'
-    # Existing official endpoint still returns only the V1-shaped response.
-    # Avoid an expensive 24-hour legacy benchmark in this integration test;
-    # its schema and implementation are left entirely unchanged by the Fix.
+    assert response.status_code == 200, response.text
+    payload = response.json()
+    assert payload['status'] == 'READY'
+    assert payload['can_start_main']
+    # The official V1 endpoints remain unchanged; this only exercises the
+    # non-official staged product endpoint.
+    assert state.get(payload['main_schedule']['schedule_id']) is not None
