@@ -178,3 +178,30 @@ def test_merge_gap_changes_third_objective_and_metric() -> None:
     assert wide["solver"]["status"] in {"OPTIMAL", "FEASIBLE"}
     assert narrow["metrics"]["max_continuous_manual_sec"] == 60
     assert wide["metrics"]["max_continuous_manual_sec"] == 120
+
+
+def test_post_solve_alignment_closes_finish_gap_without_moving_locked_dishes() -> None:
+    from app.scheduler.cp_sat import _align_dish_finishes
+
+    scheduled = [
+        {"task_id": "a", "dish_id": "dish_a", "start_offset_sec": 0, "end_offset_sec": 100, "assigned_resources": []},
+        {"task_id": "b", "dish_id": "dish_b", "start_offset_sec": 0, "end_offset_sec": 1000, "assigned_resources": []},
+    ]
+    definitions = [
+        {"task_id": "a", "dish_id": "dish_a", "predecessors": [], "manual_required": False},
+        {"task_id": "b", "dish_id": "dish_b", "predecessors": [], "manual_required": False},
+    ]
+    request = {"device_config": {"operator_count": 2, "devices": []}}
+
+    shifted = _align_dish_finishes(scheduled, definitions, request, {}, target_spread_sec=300)
+    assert shifted == 1
+    assert scheduled[0]["start_offset_sec"] == 900
+    assert scheduled[0]["end_offset_sec"] == 1000
+    assert finish_spread_sec(scheduled) == 0
+
+    locked = [
+        {"task_id": "a", "dish_id": "dish_a", "start_offset_sec": 0, "end_offset_sec": 100, "assigned_resources": []},
+        {"task_id": "b", "dish_id": "dish_b", "start_offset_sec": 0, "end_offset_sec": 1000, "assigned_resources": []},
+    ]
+    assert _align_dish_finishes(locked, definitions, request, {"a": {"start_offset_sec": 0}}, target_spread_sec=300) == 0
+    assert locked[0]["start_offset_sec"] == 0

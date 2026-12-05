@@ -247,17 +247,193 @@ def interpret_plan(payload: dict[str, Any], *, client: LLMClient) -> dict[str, A
     }
 
 
-def interpret_command(payload: dict[str, Any]) -> dict[str, Any]:
-    message = str(payload.get("message") or "").strip()
+_COMMAND_DEVICE_FAILURE_WORDS = (
+    "坏了", "不可用", "故障", "用不了", "不能用", "罢工", "失灵", "出问题",
+    "有问题", "不工作", "没反应", "挂了", "歇菜", "坏掉",
+)
+_COMMAND_DELAY_WORDS = ("慢了", "延迟", "晚了", "推迟", "耽搁")
+_COMMAND_COMPLETE_WORDS = ("完成", "做好了", "已经好了", "出锅了", "弄完了", "搞定")
+_COMMAND_START_WORDS = ("开始", "做上了", "蒸上了", "烤上了", "下锅了", "动工")
+_COMMAND_STATUS_WORDS = (
+    "来得及", "能开饭", "还能", "会不会", "还要多久", "进度", "情况",
+    "怎么样", "有没有问题", "影响", "按时",
+)
+
+
+def _label_in_message(label: str, message: str) -> bool:
+    label = label.strip()
+    if not label:
+        return False
+    if label in message:
+        return True
+    if len(label) < 2:
+        return False
+    return any(label[index:index + 2] in message for index in range(len(label) - 1))
+
+
+def _select_task(tasks: list[Any], message: str) -> dict[str, Any] | None:
+    """Pick the task the user most likely means.
+
+    Full action/dish-name matches win over two-character fragments, and a
+    running step wins over an earlier pending prep step for the same dish.
+    """
+    scored: list[tuple[int, int, int, int, dict[str, Any]]] = []
+    for index, task in enumerate(tasks):
+        if not isinstance(task, dict):
+            continue
+        action = str(task.get("action") or "")
+        dish = str(task.get("dish_name") or "")
+        score = 0
+        if action and action in message:
+            score += 120
+        elif _label_in_message(action, message):
+            score += 40
+        if dish and dish in message:
+            score += 90
+        elif _label_in_message(dish, message):
+            score += 30
+        if score == 0:
+            continue
+        status_rank = {"RUNNING": 4, "DELAYED": 3, "PENDING": 2, "EXCEPTION": 1, "LOCKED": 0, "COMPLETED": -5}.get(
+            str(task.get("status") or ""), 2
+        )
+        # A running step is what "slow"/"done"/"started" almost always refers
+        # to. Weight status strongly enough that a two-character action
+        # fragment on a later pending step cannot outrank it.
+        score += status_rank * 30
+        start = int(task.get("start_offset_sec") or 0)
+        scored.append((score, status_rank, -start, index, task))
+    if not scored:
+        return None
+    return max(scored, key=lambda item: item[:4])[4]
+
+
+def _configured_devices(payload: dict[str, Any], tasks: list[Any]) -> tuple[list[dict[str, str]], bool]:
+    """Return configured devices and whether the caller supplied an explicit list."""
+    raw = payload.get("devices")
+    if isinstance(raw, list):
+        devices: list[dict[str, str]] = []
+        seen: set[str] = set()
+        for item in raw:
+            if not isinstance(item, dict):
+                continue
+            device_id = str(item.get("device_id") or "").strip()
+            device_type = str(item.get("device_type") or "").strip()
+            if not device_type and "_" in device_id:
+                device_type = device_id.rsplit("_", 1)[0]
+            if not device_id or not device_type or device_id in seen:
+                continue
+            seen.add(device_id)
+            devices.append({"device_id": device_id, "device_type": device_type})
+        return devices, True
+
+    inferred: list[dict[str, str]] = []
+    seen = set()
+    for task in tasks:
+        if not isinstance(task, dict):
+            continue
+        for resource in task.get("assigned_resources") or []:
+            resource = str(resource)
+            if resource.startswith("operator_") or "_" not in resource or resource in seen:
+                continue
+            seen.add(resource)
+            inferred.append({"device_id": resource, "device_type": resource.rsplit("_", 1)[0]})
+    return inferred, False
+
+
+def _mentioned_device_type(message: str) -> str | None:
+    for word, device_type in _DEVICE_TYPE_WORDS:
+        if word in message:
+            return device_type
+    return None
+
+
+def _pick_device(device_type: str, message: str, configured: list[dict[str, str]]) -> tuple[str | None, list[str]]:
+    candidates = sorted({item["device_id"] for item in configured if item["device_type"] == device_type})
+    if not candidates:
+        return None, []
+    number_match = re.search(r"(?:第\s*)?([一二两三四五六七八九十\d]+)\s*号", message)
+    if number_match:
+        number = _number(number_match.group(1))
+        if number is not None:
+            preferred = f"{device_type}_{number}"
+            if preferred in candidates:
+                return preferred, candidates
+    return candidates[0], candidates
+
+
+def _device_short_label(device_id: str) -> str:
+    match = re.search(r"_(\d+)$", device_id)
+    device_type = device_id.rsplit("_", 1)[0]
+    label = _DEVICE_TYPE_LABELS.get(device_type, device_type)
+    return f"{match.group(1)}号{label}" if match else label
+
+
+def _delay_minutes(message: str) -> int:
+    minute_match = re.search(r"([一二两三四五六七八九十\d]+)\s*分钟", message)
+    if minute_match:
+        return _number(minute_match.group(1)) or 1
+    if "半小时" in message:
+        return 30
+    hour_match = re.search(r"([一二两三四五六七八九十\d]+)\s*个?\s*小时", message)
+    if hour_match:
+        return (_number(hour_match.group(1)) or 1) * 60
+    return 1
+
+
+def _status_reply(payload: dict[str, Any], tasks: list[Any]) -> str:
+    target_time = str(payload.get("target_time") or "").strip()
+    metrics = payload.get("metrics") if isinstance(payload.get("metrics"), dict) else {}
+    target_delay = metrics.get("target_delay_sec")
+    spread = metrics.get("finish_spread_sec")
+    conflicts = metrics.get("device_conflicts")
+    latest_end = max(
+        (int(task.get("end_offset_sec") or 0) for task in tasks if isinstance(task, dict)),
+        default=None,
+    )
+
+    if target_time and isinstance(target_delay, int):
+        if target_delay <= 0:
+            parts = [f"按当前计划，最后一道菜能在 {target_time} 前出锅。"]
+        else:
+            parts = [f"按当前计划，最后一道菜预计比 {target_time} 晚约 {max(1, round(target_delay / 60))} 分钟。"]
+    elif latest_end is not None:
+        parts = [f"当前最后一道菜安排在计划开始后约 {max(1, round(latest_end / 60))} 分钟出锅。"]
+    else:
+        return "我还没有拿到可用的排程，请先生成计划。"
+
+    if isinstance(spread, int):
+        if spread > 300:
+            parts.append(f"出锅间隔约 {max(1, round(spread / 60))} 分钟，超过 5 分钟目标，建议增加设备或调整上菜顺序。")
+        else:
+            parts.append(f"出锅间隔约 {max(1, round(spread / 60))} 分钟，符合 5 分钟目标。")
+    if conflicts:
+        parts.append(f"当前仍有 {conflicts} 个设备冲突，需要继续调整。")
+    else:
+        parts.append("设备没有冲突。")
+    return "".join(parts)
+
+
+def _interpret_single(payload: dict[str, Any], message: str) -> dict[str, Any]:
     tasks = payload.get("tasks") if isinstance(payload.get("tasks"), list) else []
     recipes = payload.get("recipes") if isinstance(payload.get("recipes"), list) else []
-    def mentioned(task: dict[str, Any]) -> bool:
-        labels = [str(task.get("action", "")), str(task.get("dish_name", ""))]
-        return any(label and (label in message or any(label[index:index + 2] in message for index in range(max(0, len(label) - 1)))) for label in labels)
-    selected = next((task for task in tasks if mentioned(task)), None)
-    if any(word in message for word in ("加一道", "加菜", "再做")):
-        recipe = next((item for item in recipes if str(item.get("name", "")) in message), None)
-        return {"intent": "add_dish", "reply": "已识别临时加菜。" if recipe else "你想临时加哪一道菜？", "recipe_id": recipe.get("recipe_id") if recipe else None, "ready": bool(recipe)}
+    configured, explicit_devices = _configured_devices(payload, tasks)
+    selected = _select_task(tasks, message)
+
+    if any(word in message for word in ("加一道", "加菜", "再做", "来一道", "添一道")):
+        named = sorted(
+            (item for item in recipes if isinstance(item, dict) and str(item.get("name") or "").strip()),
+            key=lambda item: len(str(item.get("name") or "")),
+            reverse=True,
+        )
+        recipe = next((item for item in named if str(item.get("name")) in message), None)
+        if recipe:
+            name = str(recipe.get("name"))
+            already = any(task.get("dish_name") == name for task in tasks if isinstance(task, dict))
+            reply = f"已识别{'再加一份' if already else '临时加菜'}：{name}，将追加到计划中。"
+            return {"intent": "add_dish", "reply": reply, "recipe_id": recipe.get("recipe_id"), "ready": True}
+        return {"intent": "add_dish", "reply": "你想临时加哪一道菜？请说出菜谱库中的菜名。", "recipe_id": None, "ready": False}
+
     if any(word in message for word in _ADD_DEVICE_TRIGGERS):
         add_device = _ADD_DEVICE_PATTERN.search(message)
         if add_device:
@@ -265,17 +441,108 @@ def interpret_command(payload: dict[str, Any]) -> dict[str, Any]:
             count = _number(count_token) if count_token else 1
             device_word = add_device.group(2)
             device_type = next(value for word, value in _DEVICE_TYPE_WORDS if word == device_word)
-            return {"intent": "add_device", "reply": f"已识别新增{_DEVICE_TYPE_LABELS[device_type]} × {count}，将重新排程。", "device_type": device_type, "count": count, "ready": True}
+            count = count or 1
+            return {
+                "intent": "add_device",
+                "reply": f"已识别新增{_DEVICE_TYPE_LABELS[device_type]} × {count}，将重新排程。",
+                "device_type": device_type,
+                "count": count,
+                "ready": True,
+            }
         return {"intent": "add_device", "reply": "请说明要新增哪种设备（如灶台、烤箱、蒸箱）。", "device_type": None, "count": 1, "ready": False}
-    if any(word in message for word in ("坏了", "不可用", "故障")):
-        device = next((value for key, value in (("蒸箱", "steamer_1"), ("烤箱", "oven_1"), ("灶", "stove_1")) if key in message), None)
-        return {"intent": "device_unavailable", "reply": "已识别设备异常，将重新安排。" if device else "请说明是哪台设备不可用。", "device_id": device, "ready": bool(device)}
-    if any(word in message for word in ("慢了", "延迟", "晚了")):
-        minute = re.search(r"([一二两三四五六七八九十\d]+)\s*分钟", message)
-        delay_minutes = _number(minute.group(1)) if minute else 1
-        return {"intent": "task_delayed", "reply": "已识别步骤延迟，将重新计算后续安排。" if selected else "请点选或说出发生延迟的菜/步骤。", "task_id": selected.get("task_id") if selected else None, "delay_sec": (delay_minutes or 1) * 60, "ready": bool(selected)}
-    if any(word in message for word in ("完成", "做好了", "已经好了")):
-        return {"intent": "task_completed", "reply": "已识别步骤完成。" if selected else "请点选或说出已经完成的菜/步骤。", "task_id": selected.get("task_id") if selected else None, "ready": bool(selected)}
-    if any(word in message for word in ("开始", "做上了", "蒸上了", "烤上了")):
-        return {"intent": "task_started", "reply": "已识别步骤开始。" if selected else "请点选或说出已经开始的菜/步骤。", "task_id": selected.get("task_id") if selected else None, "ready": bool(selected)}
-    return {"intent": "unknown", "reply": "我可以处理：步骤开始/完成/延迟、设备故障或临时加菜。", "ready": False}
+
+    asks_status = any(word in message for word in _COMMAND_STATUS_WORDS)
+
+    if any(word in message for word in _COMMAND_DEVICE_FAILURE_WORDS):
+        device_type = _mentioned_device_type(message)
+        if device_type is None:
+            return {"intent": "device_unavailable", "reply": "请说明是哪台设备不可用（如蒸箱、烤箱、灶台、冰箱）。", "device_id": None, "ready": False}
+        device_id, candidates = _pick_device(device_type, message, configured)
+        if device_id is None and explicit_devices:
+            label = _DEVICE_TYPE_LABELS.get(device_type, device_type)
+            return {"intent": "device_unavailable", "reply": f"当前厨房没有配置{label}，不需要停用。", "device_id": None, "device_type": device_type, "ready": False}
+        if device_id is None:
+            # Backward-compatible fallback for callers that do not send a device list.
+            device_id = f"{device_type}_1"
+        label = _DEVICE_TYPE_LABELS.get(device_type, device_type)
+        if len(candidates) > 1:
+            reply = f"已识别{label}故障，先按{_device_short_label(device_id)}处理，将重新排程。"
+        else:
+            reply = "已识别设备异常，将重新安排。"
+        if asks_status:
+            reply += "重排后我会按最新计划告诉你能否按时开饭。"
+        return {"intent": "device_unavailable", "reply": reply, "device_id": device_id, "ready": True}
+
+    if any(word in message for word in _COMMAND_DELAY_WORDS):
+        minutes = _delay_minutes(message)
+        if not selected:
+            return {"intent": "task_delayed", "reply": "请点选或说出发生延迟的菜/步骤。", "task_id": None, "delay_sec": minutes * 60, "ready": False}
+        status = selected.get("status")
+        if status == "PENDING":
+            return {"intent": "task_delayed", "reply": "这一步还没开始，请先点“开始执行”，再上报延迟。", "task_id": selected.get("task_id"), "delay_sec": minutes * 60, "ready": False}
+        if status in {"COMPLETED", "LOCKED"} or selected.get("locked"):
+            return {"intent": "task_delayed", "reply": "这一步已经完成并锁定，不能再调整。", "task_id": selected.get("task_id"), "delay_sec": minutes * 60, "ready": False}
+        return {"intent": "task_delayed", "reply": "已识别步骤延迟，将重新计算后续安排。", "task_id": selected.get("task_id"), "delay_sec": minutes * 60, "ready": True}
+
+    if any(word in message for word in _COMMAND_COMPLETE_WORDS):
+        if not selected:
+            return {"intent": "task_completed", "reply": "请点选或说出已经完成的菜/步骤。", "task_id": None, "ready": False}
+        status = selected.get("status")
+        if status not in {None, "RUNNING", "DELAYED"}:
+            return {"intent": "task_completed", "reply": "这一步还没开始或已经结束，不能直接标记完成。", "task_id": selected.get("task_id"), "ready": False}
+        return {"intent": "task_completed", "reply": "已识别步骤完成。", "task_id": selected.get("task_id"), "ready": True}
+
+    if any(word in message for word in _COMMAND_START_WORDS):
+        if not selected:
+            return {"intent": "task_started", "reply": "请点选或说出已经开始的菜/步骤。", "task_id": None, "ready": False}
+        status = selected.get("status")
+        if status not in {None, "PENDING"}:
+            return {"intent": "task_started", "reply": "这一步已经开始了，不需要重复上报。", "task_id": selected.get("task_id"), "ready": False}
+        return {"intent": "task_started", "reply": "已识别步骤开始。", "task_id": selected.get("task_id"), "ready": True}
+
+    if asks_status:
+        return {"intent": "status_answer", "reply": _status_reply(payload, tasks), "ready": False}
+
+    return {"intent": "unknown", "reply": "我可以处理：步骤开始/完成/延迟、设备故障、临时加菜、新增设备，也可以回答能否按时开饭。", "ready": False}
+
+
+def _split_command_clauses(message: str) -> list[str]:
+    return [clause.strip() for clause in re.split(r"[，,；;。]", message) if clause.strip()]
+
+
+def interpret_command(payload: dict[str, Any]) -> dict[str, Any]:
+    message = str(payload.get("message") or "").strip()
+    if not message:
+        return {"intent": "unknown", "reply": "请告诉我现场发生了什么。", "ready": False}
+    clauses = _split_command_clauses(message)
+    if len(clauses) > 1:
+        results = [_interpret_single(payload, clause) for clause in clauses]
+        actionable = [item for item in results if item["intent"] not in {"unknown", "status_answer"}]
+        if len(actionable) >= 2:
+            if all(item.get("ready") for item in actionable):
+                labels = []
+                for item in actionable:
+                    if item["intent"] == "task_delayed":
+                        labels.append(f"步骤延迟 {max(1, round((item.get('delay_sec') or 60) / 60))} 分钟")
+                    elif item["intent"] == "add_dish":
+                        labels.append("临时加菜")
+                    elif item["intent"] == "add_device":
+                        labels.append(f"新增{_DEVICE_TYPE_LABELS.get(item.get('device_type'), '设备')} {item.get('count', 1)} 台")
+                    elif item["intent"] == "device_unavailable":
+                        labels.append("设备故障")
+                    else:
+                        labels.append("现场调整")
+                return {
+                    "intent": "multi",
+                    "reply": "我识别到多项现场改动：" + "；".join(labels) + "。我会依次处理。",
+                    "actions": actionable,
+                    "ready": True,
+                }
+            first_waiting = next(item for item in actionable if not item.get("ready"))
+            return {
+                "intent": "multi",
+                "reply": "有一项改动还需要确认：" + str(first_waiting.get("reply") or "请补充信息。"),
+                "actions": actionable,
+                "ready": False,
+            }
+    return _interpret_single(payload, message)

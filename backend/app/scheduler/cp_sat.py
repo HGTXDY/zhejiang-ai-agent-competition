@@ -32,10 +32,14 @@ from app.scheduler.continuity import fresh_prep_edges, unusually_idle_edges
 
 @dataclass(frozen=True)
 class SchedulerConfig:
-    max_solve_time_sec: int = 5
+    max_solve_time_sec: int = 4
     seed: int = 0
     # Benchmark switch; the production replan path uses warm starts by default.
     enable_replan_warm_start: bool = True
+    # Level 3 target: dishes should finish within five minutes of each other.
+    # The post-solve alignment pass only runs when the solver's spread misses
+    # this target; it never delays a dish past the current latest finish.
+    finish_spread_target_sec: int = 300
 
 
 def _compatible_devices(task: dict[str, Any], devices: list[dict[str, Any]]) -> list[dict[str, Any]]:
@@ -181,6 +185,170 @@ def _add_continuous_manual_objective(
     return continuous_manual
 
 
+def _capacity_exceeded(intervals: list[tuple[int, int, int]], capacity: int) -> bool:
+    """Whether interval demand ever exceeds capacity (end-before-start at ties)."""
+    events: list[tuple[int, int, int]] = []
+    for start, end, demand in intervals:
+        if start >= end:
+            continue
+        events.append((start, 1, demand))
+        events.append((end, -1, demand))
+    active = 0
+    for _, delta, demand in sorted(events, key=lambda item: (item[0], item[1])):
+        active += delta * demand
+        if active > capacity:
+            return True
+    return False
+
+
+def _shift_is_valid(
+    scheduled_tasks: list[dict[str, Any]],
+    definitions: dict[str, dict[str, Any]],
+    request: dict[str, Any],
+    shift_ids: set[str],
+    shift_sec: int,
+) -> bool:
+    """Check every hard constraint after delaying the given tasks by ``shift_sec``.
+
+    The caller only passes a suffix of one dish (or its final serving step), so
+    shifting does not increase the makespan. Every hard constraint is re-checked
+    because a suffix may move independently of the dish's earlier tasks.
+    """
+    if shift_sec <= 0 or not shift_ids:
+        return False
+    adjusted: dict[str, tuple[int, int]] = {}
+    for item in scheduled_tasks:
+        delta = shift_sec if item["task_id"] in shift_ids else 0
+        start = item["start_offset_sec"] + delta
+        end = item["end_offset_sec"] + delta
+        adjusted[item["task_id"]] = (start, end)
+        if start < 0:
+            return False
+
+    for item in scheduled_tasks:
+        task_id = item["task_id"]
+        start, _ = adjusted[task_id]
+        definition = definitions.get(task_id, {})
+        for predecessor in definition.get("predecessors", []):
+            if predecessor in adjusted and adjusted[predecessor][1] > start:
+                return False
+
+    devices = {device["device_id"]: device for device in request["device_config"]["devices"]}
+    for device_id, device in devices.items():
+        intervals: list[tuple[int, int, int]] = []
+        settings_refs: list[tuple[int, int, dict[str, Any] | None]] = []
+        for item in scheduled_tasks:
+            if device_id not in item.get("assigned_resources", []):
+                continue
+            start, end = adjusted[item["task_id"]]
+            definition = definitions.get(item["task_id"], {})
+            requirement = definition.get("device_requirement") or {}
+            intervals.append((start, end, int(requirement.get("capacity_units", 1))))
+            settings_refs.append((start, end, requirement))
+        if _capacity_exceeded(intervals, int(device.get("capacity_units", 1))):
+            return False
+        if device.get("device_type") in {"steamer", "oven"}:
+            for index, (start_a, end_a, req_a) in enumerate(settings_refs):
+                for start_b, end_b, req_b in settings_refs[index + 1:]:
+                    if start_a < end_b and start_b < end_a and _settings_conflict(req_a, req_b):
+                        return False
+
+    operator_intervals: list[tuple[int, int, int]] = []
+    for item in scheduled_tasks:
+        definition = definitions.get(item["task_id"], {})
+        if not definition.get("manual_required"):
+            continue
+        segments = definition.get("manual_segments") or [
+            {"offset_sec": 0, "duration_sec": int(definition.get("manual_duration_sec", 0))}
+        ]
+        start, _ = adjusted[item["task_id"]]
+        for segment in segments:
+            duration = int(segment.get("duration_sec", 0))
+            if duration > 0:
+                operator_intervals.append((start + int(segment.get("offset_sec", 0)), start + int(segment.get("offset_sec", 0)) + duration, 1))
+    if _capacity_exceeded(operator_intervals, int(request["device_config"]["operator_count"])):
+        return False
+    return True
+
+
+def _align_dish_finishes(
+    scheduled_tasks: list[dict[str, Any]],
+    tasks: list[dict[str, Any]],
+    request: dict[str, Any],
+    locked_tasks: dict[str, dict[str, Any]],
+    *,
+    target_spread_sec: int,
+) -> int:
+    """Delay early dishes toward the latest finish without touching history.
+
+    CP-SAT minimises spread first, but a time-limited stage can return a
+    feasible schedule whose dishes still finish far apart. Because delaying a
+    dish never increases the makespan (it only consumes slack up to the current
+    latest finish), a deterministic post-pass can close the gap while
+    re-checking every hard constraint. Dishes with locked/completed work are
+    left untouched.
+    """
+    definitions = {task["task_id"]: task for task in tasks}
+    finishes: dict[str, int] = {}
+    for item in scheduled_tasks:
+        finishes[item["dish_id"]] = max(finishes.get(item["dish_id"], 0), item["end_offset_sec"])
+    if len(finishes) < 2:
+        return 0
+    max_finish = max(finishes.values())
+    if max_finish - min(finishes.values()) <= target_spread_sec:
+        return 0
+
+    locked_dishes = {
+        item["dish_id"]
+        for item in scheduled_tasks
+        if item["task_id"] in locked_tasks
+    }
+    locked_ids = set(locked_tasks)
+    shifted_tasks = 0
+    for dish_id in sorted(finishes, key=lambda key: finishes[key]):
+        if dish_id in locked_dishes:
+            continue
+        target_shift = max_finish - finishes[dish_id]
+        if target_shift <= 0:
+            continue
+        dish_tasks = sorted(
+            (item for item in scheduled_tasks if item["dish_id"] == dish_id),
+            key=lambda item: (item["start_offset_sec"], item["end_offset_sec"]),
+        )
+        if not dish_tasks:
+            continue
+        finish_task_id = max(dish_tasks, key=lambda item: item["end_offset_sec"])["task_id"]
+        # Try the largest useful shift first, then progressively shorter ones.
+        # For each shift, move the smallest suffix that can absorb it: often
+        # only the final serving step needs to wait, which avoids disturbing
+        # earlier prep/cook work and the single operator.
+        applied = 0
+        applied_ids: set[str] = set()
+        candidate = target_shift
+        while candidate > 0 and not applied:
+            for count in range(1, len(dish_tasks) + 1):
+                shift_ids = {item["task_id"] for item in dish_tasks[-count:]}
+                if finish_task_id not in shift_ids or shift_ids & locked_ids:
+                    continue
+                if _shift_is_valid(scheduled_tasks, definitions, request, shift_ids, candidate):
+                    applied = candidate
+                    applied_ids = shift_ids
+                    break
+            if not applied:
+                candidate -= 300 if candidate > 300 else candidate
+        if not applied:
+            continue
+        for item in scheduled_tasks:
+            if item["task_id"] in applied_ids:
+                item["start_offset_sec"] += applied
+                item["end_offset_sec"] += applied
+                shifted_tasks += 1
+        finishes[dish_id] = max(
+            item["end_offset_sec"] for item in scheduled_tasks if item["dish_id"] == dish_id
+        )
+    return shifted_tasks
+
+
 def _error_response(
     request: dict[str, Any], code: str, message: str, elapsed_ms: int, *, status: str = "INFEASIBLE"
 ) -> dict[str, Any]:
@@ -275,7 +443,7 @@ def schedule(
                 candidates.extend(historical)
             if not candidates:
                 elapsed_ms = int((perf_counter() - started) * 1000)
-                return _error_response(request, "NO_COMPATIBLE_DEVICE", f"No compatible device for task {task_id}", elapsed_ms)
+                return _error_response(request, "NO_COMPATIBLE_DEVICE", f"任务 {task_id} 没有可用的兼容设备", elapsed_ms)
             choices: list[tuple[dict[str, Any], cp_model.BoolVar]] = []
             for device in candidates:
                 selected = model.NewBoolVar(f"assign_{task_id}_{device['device_id']}")
@@ -455,12 +623,12 @@ def schedule(
         return _error_response(
             request,
             "SOLVER_TIMEOUT",
-            "Solver did not produce a feasible result within the time limit",
+            "求解器在时限内没有找到可行排程",
             int((perf_counter() - started) * 1000),
             status="UNKNOWN",
         )
     if status == cp_model.INFEASIBLE:
-        return _error_response(request, "NO_FEASIBLE_SCHEDULE", "No feasible schedule found", int((perf_counter() - started) * 1000))
+        return _error_response(request, "NO_FEASIBLE_SCHEDULE", "当前约束下无法生成可行排程", int((perf_counter() - started) * 1000))
     model.Add(finish_spread <= solver.Value(finish_spread))
     final_solver = solver
     all_optimal = status == cp_model.OPTIMAL
@@ -600,6 +768,26 @@ def schedule(
             }
         )
 
+    # Close a residual finish-spread gap left by a time-limited CP-SAT stage.
+    # This only moves mutable dishes later, never touches locked history, and
+    # every candidate shift is re-checked against all hard constraints.
+    spread_target = objective.get("finish_spread_target_sec")
+    if spread_target is None:
+        spread_target = config.finish_spread_target_sec
+    shifted_tasks = _align_dish_finishes(
+        scheduled_tasks,
+        tasks,
+        request,
+        locked_tasks,
+        target_spread_sec=int(spread_target),
+    )
+    if stage_diagnostics is not None and shifted_tasks:
+        stage_diagnostics.append({
+            "stage": "finish_alignment",
+            "status": "APPLIED",
+            "shifted_task_count": shifted_tasks,
+            "target_spread_sec": int(spread_target),
+        })
     finish_spread_value = finish_spread_sec(scheduled_tasks)
     max_continuous_manual_value = max_continuous_manual_sec(
         scheduled_tasks, tasks, merge_gap_sec=manual_merge_gap_sec

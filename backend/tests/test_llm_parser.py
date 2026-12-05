@@ -267,3 +267,38 @@ def test_llm_manual_false_clears_inherited_manual_fields_and_schedules():
     assert task["manual_segments"] == []
     assert task["resource_type"] == "device"
     assert _schedule_parsed_tasks(result.tasks)["solver"]["status"] in {"OPTIMAL", "FEASIBLE"}
+
+
+def test_llm_take_out_step_does_not_reinherit_the_device_hold():
+    steps = [
+        "面团放入冰箱冷藏1小时。",
+        "面团从冰箱中取出，案板上撒少许面粉，将面团擀开成圆形。",
+    ]
+    reply = json.dumps(
+        [
+            {
+                "source_step_index": 0,
+                "device_type": "refrigerator",
+                "duration_sec": 3600,
+                "manual_required": True,
+                "manual_duration_sec": 60,
+                "predecessors": [],
+            },
+            {
+                "source_step_index": 1,
+                "device_type": "refrigerator",
+                "mode": "chill",
+                "temperature_c": 4,
+                "duration_sec": 3600,
+                "manual_required": False,
+                "predecessors": [0],
+            },
+        ]
+    )
+    tasks = _parse(reply, steps=steps).tasks
+    take_out = tasks[1]
+
+    assert take_out["resource_type"] == "manual"
+    assert take_out.get("device_requirement") is None
+    assert take_out["duration_sec"] == 120
+    assert take_out["manual_required"] is True

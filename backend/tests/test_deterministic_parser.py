@@ -178,3 +178,23 @@ def test_chill_mode_keeps_refrigerator_temperature() -> None:
     task = next(task for task in tasks if task["resource_type"] in {"device", "hybrid"})
     assert task["device_requirement"]["mode"] == "chill"
     assert task["device_requirement"]["temperature_c"] == 4
+
+
+def test_taking_food_out_of_a_device_is_manual_not_a_second_hold():
+    recipe = _recipe(
+        "apple_pie",
+        [
+            "面团放入冰箱冷藏1小时。",
+            "面团从冰箱中取出，案板上撒少许面粉，将面团擀开成圆形。",
+            "将派放入烤箱烤20分钟。",
+            "将烤好的派从烤箱中取出，把蜂蜜刷在表面即可。",
+        ],
+    )
+    tasks = RecipeParser(DeterministicParserAdapter()).parse(recipe).tasks
+    fridge_take_out, oven_take_out = tasks[1], tasks[3]
+
+    for task in (fridge_take_out, oven_take_out):
+        assert task["resource_type"] == "manual"
+        assert task.get("device_requirement") is None
+        assert task["duration_sec"] == 120
+        assert task["manual_required"] is True
