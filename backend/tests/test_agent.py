@@ -276,3 +276,45 @@ def test_agent_command_understands_adding_a_device():
     assert vague["intent"] == "add_device"
     assert vague["device_type"] is None
     assert vague["ready"] is False
+
+
+def test_agent_command_covers_all_devices_status_and_compound_intents():
+    client = TestClient(create_app())
+    devices = [
+        {"device_id": "refrigerator_1", "device_type": "refrigerator"},
+        {"device_id": "steamer_1", "device_type": "steamer"},
+    ]
+    fridge = client.post("/agent/command", json={"message": "冰箱罢工了", "tasks": [], "devices": devices}).json()
+    assert fridge["intent"] == "device_unavailable"
+    assert fridge["device_id"] == "refrigerator_1"
+    assert fridge["ready"] is True
+
+    absent = client.post("/agent/command", json={"message": "洗碗机坏了", "tasks": [], "devices": devices}).json()
+    assert absent["intent"] == "device_unavailable"
+    assert absent["ready"] is False
+    assert "没有配置洗碗机" in absent["reply"]
+
+    status = client.post(
+        "/agent/command",
+        json={
+            "message": "现在还能6点半开饭吗？",
+            "tasks": [{"task_id": "t1", "action": "蒸鲈鱼", "dish_name": "清蒸鲈鱼", "end_offset_sec": 21780}],
+            "target_time": "18:30",
+            "metrics": {"target_delay_sec": 120, "finish_spread_sec": 120, "device_conflicts": 0},
+        },
+    ).json()
+    assert status["intent"] == "status_answer"
+    assert "18:30" in status["reply"]
+    assert "设备没有冲突" in status["reply"]
+
+    compound = client.post(
+        "/agent/command",
+        json={
+            "message": "排骨慢了10分钟，再加一道清蒸鲈鱼",
+            "tasks": [{"task_id": "t1", "action": "香烤排骨", "dish_name": "香烤排骨", "status": "RUNNING"}],
+            "recipes": [{"recipe_id": "fish", "name": "清蒸鲈鱼"}],
+        },
+    ).json()
+    assert compound["intent"] == "multi"
+    assert compound["ready"] is True
+    assert [action["intent"] for action in compound["actions"]] == ["task_delayed", "add_dish"]
