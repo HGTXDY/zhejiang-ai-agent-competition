@@ -37,7 +37,16 @@ export default function AgentPlanner({ step, catalog, loading, modelReady, offli
   async function send(text = input) {
     const message = text.trim(); if (!message || busy || !modelReady) return
     setMessages(current => [...current, { role: 'user', text: message }]); setInput(''); setBusy(true)
-    try { const next = await interpretAgentMessage(message, catalog, result?.draft); setResult(next); setMessages(current => [...current, { role: 'agent', text: next.reply }]) }
+    try {
+      const context = result ? {
+        ...result.draft,
+        unmatched_recipe_names: result.unmatched_recipe_names,
+        last_reply: result.reply,
+        recent_messages: [...messages.slice(-5), { role: 'user' as const, text: message }],
+      } : undefined
+      const next = await interpretAgentMessage(message, catalog, context)
+      setResult(next); setMessages(current => [...current, { role: 'agent', text: next.reply }])
+    }
     catch (error) {
       const reason = error instanceof ProductApiError
         ? error.message

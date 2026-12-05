@@ -1,6 +1,6 @@
 import profiles from './device-profiles.json'
 import type { DashboardSchedule, DeviceType, ScheduleDevice, ScheduleRequest, ScheduleResponse, TimelineResource, ValidationError } from '../types/contracts'
-import type { AgentCommandResponse, AgentPlanDraft, AgentPlanResponse, KitchenConfig, RecipeSummary } from '../types/product'
+import type { AgentCommandResponse, AgentPlanContext, AgentPlanDraft, AgentPlanResponse, KitchenConfig, RecipeSummary } from '../types/product'
 import { targetDateTimeError, targetReadyAt } from '../lib/planningTime'
 
 export interface Recipe {
@@ -153,10 +153,10 @@ export class ProductApi {
       return body as T
     } finally { clearTimeout(timeout) }
   }
-  interpretAgentMessage(message: string, context?: AgentPlanDraft) {
+  interpretAgentMessage(message: string, context?: AgentPlanContext) {
     return this.request<AgentPlanResponse>('/agent/plan', { message, context })
   }
-  interpretAgentCommand(payload: { message: string; tasks: unknown[]; recipes: RecipeSummary[] }) {
+  interpretAgentCommand(payload: { message: string; tasks: unknown[]; recipes: RecipeSummary[]; devices?: { device_id: string; device_type: string }[]; target_time?: string; metrics?: unknown }) {
     return this.request<AgentCommandResponse>('/agent/command', payload)
   }
   async listRecipes(): Promise<RecipeSummary[]> {

@@ -80,7 +80,7 @@ export default function ExecutionDashboard({ initialSchedule: providedSchedule, 
         || task.start_offset_sec !== original.start_offset_sec || task.end_offset_sec !== original.end_offset_sec
         || task.assigned_resources.join(',') !== original.assigned_resources.join(',')
     })
-  const derived = useMemo(() => deriveDashboardMetrics(schedule.metrics, tasks), [schedule.metrics, tasks])
+  const derived = useMemo(() => deriveDashboardMetrics(schedule.metrics, tasks, schedule.target_time), [schedule.metrics, schedule.target_time, tasks])
   const resources = schedule.resources
   const filteredTasks = tasks.filter(task => statusFilter === 'ALL' || task.status === statusFilter)
 
@@ -142,21 +142,27 @@ export default function ExecutionDashboard({ initialSchedule: providedSchedule, 
     setCompletion(null)
     setToast('当前步骤已完成，已进入下一步')
   }
-  async function updateSelected(next: 'RUNNING' | 'COMPLETED' | 'DELAYED' | 'EXCEPTION', target = selected, options?: { delaySec?: number; deviceId?: string }) {
-    if (!target || target.locked) { setToast('这一步已经锁定，不能直接修改'); return }
+  async function updateSelected(next: 'RUNNING' | 'COMPLETED' | 'DELAYED' | 'EXCEPTION', target = selected, options?: { delaySec?: number; deviceId?: string }, current = schedule): Promise<DashboardSchedule | null> {
+    if (!target || target.locked) { setToast('这一步已经锁定，不能直接修改'); return null }
     setLoading(true); setError(null)
     try {
-      const result = await api.postEvent(target, next, schedule, options)
-      const enriched = preservePresentation(result.schedule, schedule)
+      const result = await api.postEvent(target, next, current, options)
+      const enriched = preservePresentation(result.schedule, current)
       setSchedule(enriched); setTasks(enriched.tasks); if (next === 'DELAYED' || next === 'EXCEPTION') setDiffs(current => [...current, ...result.changes]); result.notifications.forEach(pushNotification)
       // Completing a step advances the selection to the next actionable step so
       // the operator can keep going without clicking through the task list.
       if (next === 'COMPLETED') setSelectedId(nextActionableId(enriched.tasks, target.task_id))
+      return enriched
     }
-    catch (caught) { const message = classifyError(caught, '操作失败，请重试'); setError(message); setToast(message) } finally { setLoading(false) }
+    catch (caught) { const message = classifyError(caught, '操作失败，请重试'); setError(message); setToast(message); return null } finally { setLoading(false) }
   }
   async function interpretCommand(message: string): Promise<AgentCommandResponse> {
-    if (apiMode === 'HTTP API') return productApi.interpretAgentCommand({ message, tasks, recipes })
+    if (apiMode === 'HTTP API') {
+      const devices = api.getDevices?.() ?? resources
+        .filter(resource => !resource.id.startsWith('operator_'))
+        .map(resource => ({ device_id: resource.id, device_type: resource.id.replace(/_\d+$/, '') }))
+      return productApi.interpretAgentCommand({ message, tasks, recipes, devices, target_time: schedule.target_time, metrics: schedule.metrics })
+    }
     const mentionedTask = tasks.find(task => message.includes(task.action) || Boolean(task.dish_name && message.includes(task.dish_name))) ?? selected
     const recipe = recipes.find(item => message.includes(item.name))
     const minutes = Number(message.match(/(\d+)\s*分钟/)?.[1] ?? 1)
@@ -172,6 +178,23 @@ export default function ExecutionDashboard({ initialSchedule: providedSchedule, 
     if (/开始|做上了|蒸上了|烤上了/.test(message)) return { intent: 'task_started', reply: mentionedTask ? '已识别步骤开始。' : '请先选择已经开始的步骤。', ready: Boolean(mentionedTask), task_id: mentionedTask?.task_id }
     return { intent: 'unknown', reply: '我可以处理步骤开始、完成、延迟、设备故障、临时加菜或新增设备。', ready: false }
   }
+  async function applyCommandAction(intent: AgentCommandResponse, current: DashboardSchedule): Promise<DashboardSchedule | null> {
+    if (intent.intent === 'add_dish') {
+      const recipe = recipes.find(item => item.recipe_id === intent.recipe_id)
+      return recipe ? await handleAddDish(recipe, current) : null
+    }
+    if (intent.intent === 'add_device') {
+      return intent.device_type ? await addDeviceToSchedule(intent.device_type, intent.count ?? 1, current) : null
+    }
+    const target = current.tasks.find(task => task.task_id === intent.task_id)
+      ?? (intent.device_id ? current.tasks.find(task => task.assigned_resources.includes(intent.device_id!)) : selected)
+    if (!target) { setChatMessages(current => [...current, { role: 'agent', text: '没有找到对应步骤，请先在下方点选一个步骤。' }]); return null }
+    if (intent.intent === 'task_started') return updateSelected('RUNNING', target, undefined, current)
+    if (intent.intent === 'task_completed') return updateSelected('COMPLETED', target, undefined, current)
+    if (intent.intent === 'task_delayed') return updateSelected('DELAYED', target, { delaySec: intent.delay_sec }, current)
+    if (intent.intent === 'device_unavailable') return updateSelected('EXCEPTION', target, { deviceId: intent.device_id ?? undefined }, current)
+    return current
+  }
   async function runCommand(text = chatInput) {
     const message = text.trim(); if (!message || chatBusy || loading) return
     setChatInput('')
@@ -181,42 +204,41 @@ export default function ExecutionDashboard({ initialSchedule: providedSchedule, 
       const intent = await interpretCommand(message)
       setChatMessages(current => [...current, { role: 'agent', text: intent.reply }])
       if (!intent.ready) return
-      if (intent.intent === 'add_dish') {
-        const recipe = recipes.find(item => item.recipe_id === intent.recipe_id)
-        if (recipe) await handleAddDish(recipe)
-        return
+      const actions = intent.intent === 'multi' ? intent.actions ?? [] : [intent]
+      let currentSchedule = schedule
+      for (const action of actions) {
+        if (!action.ready) continue
+        const next = await applyCommandAction(action, currentSchedule)
+        if (!next) break
+        currentSchedule = next
       }
-      if (intent.intent === 'add_device') {
-        if (intent.device_type) await addDeviceToSchedule(intent.device_type, intent.count ?? 1)
-        return
-      }
-      const target = tasks.find(task => task.task_id === intent.task_id) ?? (intent.device_id ? tasks.find(task => task.assigned_resources.includes(intent.device_id!)) : selected)
-      if (!target) { setChatMessages(current => [...current, { role: 'agent', text: '没有找到对应步骤，请先在下方点选一个步骤。' }]); return }
-      if (intent.intent === 'task_started') await updateSelected('RUNNING', target)
-      if (intent.intent === 'task_completed') await updateSelected('COMPLETED', target)
-      if (intent.intent === 'task_delayed') await updateSelected('DELAYED', target, { delaySec: intent.delay_sec })
-      if (intent.intent === 'device_unavailable') await updateSelected('EXCEPTION', target, { deviceId: intent.device_id ?? undefined })
     } catch (caught) {
       const message = classifyError(caught, '指令处理失败，请重试')
       setError(message)
       setChatMessages(current => [...current, { role: 'agent', text: message }])
     } finally { setChatBusy(false) }
   }
-  async function addDeviceToSchedule(deviceType: DeviceType, count: number) {
+  async function addDeviceToSchedule(deviceType: DeviceType, count: number, current = schedule): Promise<DashboardSchedule | null> {
     setLoading(true); setError(null)
     try {
-      const result = await api.addDevice(schedule, deviceType, count)
-      const enriched = preservePresentation(result.schedule, schedule)
+      const result = await api.addDevice(current, deviceType, count)
+      const enriched = preservePresentation(result.schedule, current)
       setSchedule(enriched); setTasks(enriched.tasks); setDiffs(current => [...current, ...result.changes]); result.notifications.forEach(pushNotification)
+      return enriched
     } catch (caught) {
       const message = classifyError(caught, '新增设备失败，请重试')
-      setError(message); setToast(message)
+      setError(message); setToast(message); return null
     } finally { setLoading(false) }
   }
-  async function handleAddDish(recipe: RecipeSummary) {
+  async function handleAddDish(recipe: RecipeSummary, current = schedule): Promise<DashboardSchedule | null> {
     setLoading(true); setError(null)
-    try { const result = await api.addDish(schedule, recipe); const enriched = preservePresentation(result.schedule, schedule); setSchedule(enriched); setTasks(enriched.tasks); setDiffs(current => [...current, ...result.changes]); result.notifications.forEach(pushNotification); setAddDishOpen(false) }
-    catch (caught) { const message = classifyError(caught, '临时加菜失败，请重试'); setError(message); setToast(message) } finally { setLoading(false) }
+    try {
+      const result = await api.addDish(current, recipe)
+      const enriched = preservePresentation(result.schedule, current)
+      setSchedule(enriched); setTasks(enriched.tasks); setDiffs(current => [...current, ...result.changes]); result.notifications.forEach(pushNotification); setAddDishOpen(false)
+      return enriched
+    }
+    catch (caught) { const message = classifyError(caught, '临时加菜失败，请重试'); setError(message); setToast(message); return null } finally { setLoading(false) }
   }
 
   return <main className="app-shell">

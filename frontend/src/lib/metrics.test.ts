@@ -63,3 +63,10 @@ describe('formatDuration', () => {
     expect(formatDuration(89)).toBe('1′')
   })
 })
+
+describe('deriveDashboardMetrics with a target time', () => {
+  it('anchors the estimated finish to the user target plus the reported delay', () => {
+    const derived = deriveDashboardMetrics(metrics, tasks, '18:30')
+    expect(derived.estimatedFinish).toBe('18:31')
+  })
+})
