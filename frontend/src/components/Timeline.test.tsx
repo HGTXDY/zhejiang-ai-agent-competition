@@ -33,11 +33,11 @@ describe('Timeline', () => {
     expect(screen.getAllByText('12:30').length).toBeGreaterThan(0)
   })
 
-  it('uses readable adaptive landmarks instead of labeling every minute on long plans', () => {
+  it('keeps ten-minute major ticks on long plans', () => {
     const longTasks = [{ ...tasks[0], end_offset_sec: 4 * 60 * 60 }]
-    const { container } = renderTimeline({ tasks: longTasks })
-    expect(container.querySelectorAll('.axis > span').length).toBeLessThanOrEqual(5)
+    renderTimeline({ tasks: longTasks })
     expect(screen.getAllByText('08:30').length).toBeGreaterThan(0)
+    expect(screen.getAllByText('08:40').length).toBeGreaterThan(0)
   })
 
   it('renders an empty state when there are no tasks', () => {
@@ -72,19 +72,66 @@ describe('Timeline', () => {
     expect(await screen.findByRole('tooltip')).toHaveTextContent('这一步需要你参与操作')
   })
 
-  it('opens in browse view by default and switches to linear time', () => {
+  it('opens on the ten-minute time axis and can switch to the step browser', () => {
     renderTimeline()
-    const linear = screen.getByRole('button', { name: '真实时间' })
+    const nodes = screen.getByRole('button', { name: '时间轴' })
     const browse = screen.getByRole('button', { name: '工序浏览' })
-    expect(browse).toHaveAttribute('aria-pressed', 'true')
-    expect(linear).toHaveAttribute('aria-pressed', 'false')
-    fireEvent.click(linear)
+    expect(nodes).toHaveAttribute('aria-pressed', 'true')
     expect(browse).toHaveAttribute('aria-pressed', 'false')
-    expect(linear).toHaveAttribute('aria-pressed', 'true')
+    fireEvent.click(browse)
+    expect(nodes).toHaveAttribute('aria-pressed', 'false')
+    expect(browse).toHaveAttribute('aria-pressed', 'true')
+  })
+
+  it('uses ten-minute major labels and lists the plan start inside the first cell', () => {
+    const { container } = renderTimeline()
+    const axis = container.querySelector('.axis.axis-nodes')
+    expect(axis).not.toBeNull()
+    expect(axis?.querySelectorAll('.axis-major-label')).toHaveLength(3)
+    expect(axis).toHaveTextContent('12:10')
+    expect(axis).toHaveTextContent('12:20')
+    expect(axis).toHaveTextContent('12:30')
+    expect(axis).toHaveTextContent('12:15')
+    expect(axis?.querySelector('.axis-minor-label.start')).not.toBeNull()
+    expect(container.querySelectorAll('.track .grid-line').length).toBeGreaterThan(0)
+  })
+
+  it('lists every deadline separately inside the same ten-minute cell', () => {
+    const dense: DashboardTask[] = [
+      { ...tasks[0], task_id: 'dense-1', start_offset_sec: 0, end_offset_sec: 22 * 60 },
+      { ...tasks[1], task_id: 'dense-2', start_offset_sec: 22 * 60, end_offset_sec: 23 * 60 },
+      { ...tasks[0], task_id: 'dense-3', start_offset_sec: 23 * 60, end_offset_sec: 25 * 60 },
+    ]
+    const { container } = renderTimeline({ tasks: dense })
+    const axis = container.querySelector('.axis.axis-nodes')
+    expect(axis).not.toBeNull()
+    expect(axis).toHaveTextContent('12:20')
+    expect(axis).toHaveTextContent('12:27')
+    expect(axis).toHaveTextContent('12:28')
+    expect(axis).toHaveTextContent('12:30')
+    expect(axis?.querySelectorAll('.axis-minor-label.end')).toHaveLength(2)
+  })
+
+  it('shows full task text in the time-axis view', () => {
+    renderTimeline()
+    const block = screen.getByRole('button', { name: /排骨焯水/ })
+    expect(block).toHaveClass('gantt-bar')
+    expect(block).toHaveTextContent('12:20–12:30 · 排骨焯水')
+    expect(block.querySelector('.task-callout')).toHaveTextContent('12:20–12:30 · 排骨焯水')
+  })
+
+  it('highlights the last five minutes and the dishes finishing inside it', () => {
+    const { container } = renderTimeline()
+    expect(screen.getByText('最后 5 分钟 · 2 道菜出锅')).toBeInTheDocument()
+    expect(screen.getByText('最后 5 分钟')).toBeInTheDocument()
+    expect(container.querySelectorAll('.finish-window.track-band').length).toBeGreaterThan(0)
+    expect(container.querySelectorAll('.dish-lane.finish-near')).toHaveLength(2)
+    expect(screen.getAllByText(/出锅 12:30/).length).toBeGreaterThan(0)
   })
 
   it('lays out every step fully expanded with its own start/end time in browse view', () => {
     renderTimeline()
+    fireEvent.click(screen.getByRole('button', { name: '工序浏览' }))
     const block = screen.getByRole('button', { name: /排骨焯水.*执行中/ })
     expect(block).toHaveTextContent('排骨焯水')
     expect(block).toHaveTextContent('12:20–12:30')
