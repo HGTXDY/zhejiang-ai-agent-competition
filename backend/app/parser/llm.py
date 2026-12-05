@@ -53,6 +53,15 @@ DEVICE_MODES = {
     "water_purifier": {"coffee", "instant_heat"},
 }
 
+# A step that takes food out of a device is hand-off work, not new device
+# occupancy. The deterministic baseline already models it as manual; the model
+# must not re-attach the old refrigerator/oven default duration to it.
+_TAKE_OUT_STEP = re.compile(
+    r"(?:从|把|将)[^，。；,;]{0,24}(?:冰箱|烤箱|蒸箱|蒸锅|蒸烤盘|灶台|灶具)"
+    r"[^，。；,;]{0,12}(?:取出|拿出|端出|夹出|倒出)"
+)
+_PUT_BACK_STEP = re.compile(r"(?:放入|放进|置于|送入|继续|再蒸|再烤|再加热|回炉)")
+
 _MIN_TEMPERATURE_C = -50
 _MAX_TEMPERATURE_C = 500
 _MAX_DURATION_SEC = 86400
@@ -302,6 +311,16 @@ class LLMParserAdapter:
 
         device_type = llm.get("device_type")
         baseline_requirement = baseline.get("device_requirement") or {}
+        if not baseline_requirement and _TAKE_OUT_STEP.search(step_text) and not _PUT_BACK_STEP.search(step_text):
+            # Keep only conversational/quality fields from the model. Device,
+            # duration and manual fields stay on the deterministic manual
+            # baseline so a take-out step does not inherit a 1-hour fridge hold.
+            llm = {
+                key: value
+                for key, value in llm.items()
+                if key in {"action", "confidence", "interruptible"}
+            }
+            device_type = None
         if device_type in DEVICE_TYPES:
             # The deterministic parser is authoritative for an already
             # identified device: a model can enrich a missing requirement, but
