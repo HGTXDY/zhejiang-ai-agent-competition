@@ -82,20 +82,20 @@ export default function ModelSettingsDialog({ open, settings, busy, onClose, onS
   return <div className="dialog-backdrop" role="presentation" onMouseDown={event => { if (event.target === event.currentTarget && !busy) onClose() }}>
     <section className="model-dialog" role="dialog" aria-modal="true" aria-labelledby="model-settings-title" aria-describedby="model-settings-description">
       <div className="dialog-heading">
-        <div><p className="eyebrow">智能解析设置</p><h2 id="model-settings-title">菜谱理解设置</h2><p id="model-settings-description">配置智能对话与菜谱解析使用的大模型服务。智能模式需要连接你自己的兼容服务。</p></div>
-        <button ref={closeButtonRef} type="button" className="icon-button" aria-label="关闭模型设置" disabled={busy} onClick={onClose}>×</button>
+        <div><p className="eyebrow">解析设置</p><h2 id="model-settings-title">菜谱理解设置</h2><p id="model-settings-description">配置菜谱解析使用的大模型服务。选择 AI 解析时需要连接兼容服务。</p></div>
+        <button ref={closeButtonRef} type="button" className="icon-button" aria-label="关闭解析设置" disabled={busy} onClick={onClose}>×</button>
       </div>
       <div className="dialog-scroll-area">
-        <div className="model-safety-note"><span aria-hidden="true">✓</span><div><b>系统如何保证计划可靠</b><p>智能服务负责理解用户需求和读懂菜谱；菜谱真实性、设备冲突、先后顺序和时间安排仍由本地规则严格检查。</p></div></div>
+        <div className="model-safety-note"><span aria-hidden="true">✓</span><div><b>系统如何保证计划可靠</b><p>AI 解析负责理解用户需求和读懂菜谱；菜谱真实性、设备冲突、先后顺序和时间安排仍由本地规则严格检查。</p></div></div>
         <fieldset className="provider-options" disabled={busy}>
-          <legend>智能理解方式</legend>
+          <legend>解析方式</legend>
           <label className={provider === 'deterministic' ? 'selected' : ''}>
             <input type="radio" name="parser-provider" checked={provider === 'deterministic'} onChange={() => setProvider('deterministic')} />
-            <span><b>稳定模式</b><small>无需额外配置，仅支持手动流程与规则菜谱解析</small></span>
+            <span><b>规则解析</b><small>无需额外配置，适用于自定义编排与规则菜谱解析</small></span>
           </label>
           <label className={provider === 'llm' ? 'selected' : ''}>
             <input type="radio" name="parser-provider" checked={provider === 'llm'} onChange={() => setProvider('llm')} />
-            <span><b>智能模式</b><small>启用 Agent 对话与自然语言菜谱解析，需要连接外部服务</small></span>
+            <span><b>AI 解析</b><small>启用 Agent 智能规划与自然语言菜谱解析，需要连接外部服务</small></span>
           </label>
         </fieldset>
         <div className={`model-form ${provider === 'deterministic' ? 'muted' : ''}`} aria-disabled={provider === 'deterministic'}>
@@ -104,12 +104,12 @@ export default function ModelSettingsDialog({ open, settings, busy, onClose, onS
           <label>访问密钥<input disabled={busy || provider === 'deterministic'} type="password" autoComplete="new-password" value={apiKey} placeholder={settings.api_key_masked ?? '输入访问密钥'} onChange={event => setApiKey(event.target.value)} /><small>{settings.api_key_masked ? `当前密钥 ${settings.api_key_masked}，留空将继续使用` : '密钥只发送到本机服务，不保存在浏览器中'}</small></label>
         </div>
         <div className={`model-status ${provider === 'deterministic' || settings.ready ? 'ready' : ''}`}>
-          <span><i aria-hidden="true" />{settings.ready ? '智能服务已就绪' : provider === 'deterministic' ? '当前使用稳定模式' : '智能服务尚未连接'}</span><small>{settings.source === 'environment' ? '使用服务端预设配置' : '设置仅在本次运行期间生效'}</small>
+          <span><i aria-hidden="true" />{settings.ready ? 'AI 解析服务已就绪' : provider === 'deterministic' ? '当前使用规则解析' : 'AI 解析服务尚未连接'}</span><small>{settings.source === 'environment' ? '使用服务端预设配置' : '设置仅在本次运行期间生效'}</small>
         </div>
         {feedback && <p className={`dialog-feedback ${feedbackType}`} role={feedbackType === 'error' ? 'alert' : 'status'}>{feedback}</p>}
       </div>
       <div className="dialog-actions">
-        <button className="text-button danger" disabled={busy} onClick={() => void perform('reset', async () => { await onReset(); return '已已恢复服务端默认设置' })}>{pendingAction === 'reset' ? '恢复中…' : '恢复默认'}</button>
+        <button className="text-button danger" disabled={busy} onClick={() => void perform('reset', async () => { await onReset(); return '已恢复服务端默认设置' })}>{pendingAction === 'reset' ? '恢复中…' : '恢复默认'}</button>
         <span />
         <button className="secondary" disabled={busy || provider === 'deterministic' || !canConnect} onClick={() => void perform('test', () => onTest(payload()))}>{pendingAction === 'test' ? '测试中…' : '测试连接'}</button>
         <button className="primary" disabled={busy || (provider === 'llm' && !canConnect)} onClick={() => void perform('save', async () => { await onSave(payload()); return '设置已保存' }).then(success => { if (success) onClose() })}>{pendingAction === 'save' ? '保存中…' : '保存设置'}</button>

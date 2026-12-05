@@ -49,6 +49,16 @@ scripts/             契约校验、评测、演示和交付脚本
 
 ## 快速开始
 
+### 一键启动（推荐）
+
+```bash
+./scripts/run-local.sh
+```
+
+脚本会自动加载根目录未提交的 `.env`（如存在），同时启动后端 `127.0.0.1:8000` 和前端
+`127.0.0.1:5173`；按 Ctrl-C 停止本次启动的进程。模型配置写入 `.env` 的 `MODEL_*` 后，
+重启不需要在页面里重新输入。
+
 ### 后端
 
 ```bash
@@ -74,7 +84,7 @@ npm run dev
 
 ### 模型配置
 
-HTTP 模式下可点击页面右上角的“规则解析 / AI · 模型名”进入模型设置。系统支持 OpenAI-compatible Chat Completions 的 `Base URL + API Key + Model` 配置、连接测试和规则/AI 解析切换。API Key 不会通过查询接口返回，也不会写入浏览器存储；页面保存的配置仅在当前后端进程内生效。
+HTTP 模式下可点击页面右上角的“规则解析 / AI 解析”进入解析设置。系统支持 OpenAI-compatible Chat Completions 的 `Base URL + API Key + Model` 配置、连接测试和规则/AI 解析切换。API Key 不会通过查询接口返回，也不会写入浏览器存储；页面保存的配置仅在当前后端进程内生效。
 
 生产或比赛部署仍建议通过根目录 `.env` 注入：
 

@@ -37,14 +37,14 @@ Agent 对话入口 `POST /agent/plan` 也使用同一套 OpenAI-compatible 模�
 
 标准 `/v1/schedules` 和 `/schedules` **不变**。产品端如需按阶段展示，可调用
 `POST /schedules/staged`，请求体是一个 JSON 对象，包含 `schedule_request`（完整的 V1
-`schedule-request.schema.json` 对象）和 `confirmed_advance_task_ids`（字符串数组，
-可省略，默认空数组）。真实构造例子可参考
-`backend/tests/test_staged_api.py::sample_request`。
+`schedule-request.schema.json` 对象）。旧字段 `confirmed_advance_task_ids` 仍可传入，
+但会被忽略：提前准备由系统自动识别并排程，正式烹饪计划生成后即可执行，不再要求用户
+逐项确认。真实构造例子可参考 `backend/tests/test_staged_api.py::sample_request`。
 
-其中 `confirmed_advance_task_ids` 默认 `[]`。API 仅自动拆分依赖明确、长时间且
-可安全提前的冷藏或冷冻步骤；含糊时长、保存条件不明确的步骤会返回 `review_required`，
-不会虚构持续时间。`advance_schedule` 和 `main_schedule` 是分别使用原 CP-SAT
-求出的完整阶段计划，所有步骤及真实持续时长均保留。
+API 仅自动拆分依赖明确、长时间且可安全提前的冷藏或冷冻步骤；含糊时长、保存条件不
+明确的步骤不会被强行前移，而是留在正式烹饪阶段按原时长排程，不会虚构持续时间。
+`advance_schedule` 和 `main_schedule` 是分别使用原 CP-SAT 求出的完整阶段计划，
+所有步骤及真实持续时长均保留。
 
 `timing` 明确区分 **三个真实口径**：
 
@@ -59,10 +59,11 @@ Agent 对话入口 `POST /agent/plan` 也使用同一套 OpenAI-compatible 模�
 `advance_start_offset_sec`、`main_start_offset_sec`、`total_finish_offset_sec`
 可供前端在不扭曲时间轴的前提下分段绘图。
 
-未完成的提前任务出现在 `pending_advance_task_ids`，这时
-`can_start_main=false`、`executable_main_request=null`，正式烹饪计划仅供预览。
-必须由用户显式确认提前准备已完成后才允许开始正式阶段。不会静默将提前任务
-标记为完成，也不改变官方 V1 接口的评分数据或动态重排语义。
+提前准备任务仍会出现在 `advance_task_ids` 和 `advance_schedule` 中，并计入
+`total_elapsed_sec`；但不再产生 `pending_advance_task_ids` 阻断，也不会要求用户
+逐项勾选确认。两阶段求解成功时 `can_start_main=true`，`executable_main_request`
+始终返回，正式烹饪可以直接开始。若建议的提前准备开始时间已经过去，前端会提示
+可能无法按目标时间开饭，但不阻止继续，由用户自行决定是否调整开饭时间。
 
 该产品分阶段接口目前未接入 P3 页面；后续独立前端 Fix 会展示“整体历时／
 提前准备／正式烹饪”三个指标。分阶段规划会运行两次求解，端到端耗时可能

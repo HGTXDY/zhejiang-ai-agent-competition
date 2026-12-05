@@ -1,4 +1,3 @@
-import { useState } from 'react'
 import './ManualScheduleResult.css'
 import type { ParsedTask, StagedPlanResponse } from '../api/product'
 import type { DashboardSchedule } from '../types/contracts'
@@ -16,7 +15,6 @@ interface Props {
   staged?: StagedPlanResponse | null
   sourceTasks?: ParsedTask[]
   requiresStaged?: boolean
-  onConfirmAdvance?: (taskIds: string[]) => void
   onRevise: () => void
   onStart: () => void
 }
@@ -36,8 +34,7 @@ function localTime(value: string | null | undefined, withDate = false): string |
   return withDate ? `${date.getMonth() + 1}月${date.getDate()}日 ${hhmm}` : hhmm
 }
 
-export default function ManualScheduleResult({ schedule, selected, targetTime, targetReadyAt, loading, staged, sourceTasks = [], requiresStaged = false, onConfirmAdvance, onRevise, onStart }: Props) {
-  const [checkedIds, setCheckedIds] = useState<string[]>([])
+export default function ManualScheduleResult({ schedule, selected, targetTime, targetReadyAt, loading, staged, sourceTasks = [], requiresStaged = false, onRevise, onStart }: Props) {
   const { metrics, validation } = schedule
   const hasAdvance = Boolean(staged?.advance_task_ids.length)
   const timing = staged?.timing
@@ -51,18 +48,13 @@ export default function ManualScheduleResult({ schedule, selected, targetTime, t
   const deadlinePassed = deadlineInstant !== null && overdueMs(deadlineInstant) > 0
   const plannedStart = suggestedStart(deadline, metrics.makespan_sec)
   const mainStart = localTime(timing?.suggested_main_start_at) ?? (plannedStart ? localTime(plannedStart.at.toISOString(), true) : null)
-  const ready = staged ? staged.can_start_main && staged.executable_main_request != null : !requiresStaged
+  const ready = staged ? Boolean(staged.executable_main_request) : !requiresStaged
   // A deadline that has already passed must not be presented as startable: the
   // remaining work cannot meet it, so the only honest action is to revise it.
   const safe = ready && !deadlinePassed && validation.valid && metrics.device_conflicts === 0 && metrics.dependency_violations === 0
   const advanceTasks = [...(staged?.advance_schedule?.tasks ?? [])].sort((a, b) => a.start_offset_sec - b.start_offset_sec)
   const sourceById = new Map(sourceTasks.map(task => [task.task_id, task]))
   const selectedById = new Map(selected.map(recipe => [recipe.recipe_id, recipe.name]))
-  const pending = new Set(staged?.pending_advance_task_ids ?? [])
-  const confirmed = staged ? staged.advance_task_ids.filter(id => !pending.has(id)) : []
-  const allChecked = staged && checkedIds.length === staged.pending_advance_task_ids.length &&
-    staged.pending_advance_task_ids.every(id => checkedIds.includes(id))
-  const reviewRequired = (staged?.review_required.length ?? 0) > 0
   const advanceStartMs = timing?.suggested_advance_start_at ? new Date(timing.suggested_advance_start_at).getTime() : NaN
   const advanceStartsInPast = hasAdvance && Number.isFinite(advanceStartMs) && advanceStartMs < Date.now() - 60_000
 
@@ -95,8 +87,8 @@ export default function ManualScheduleResult({ schedule, selected, targetTime, t
             <h3>做饭前要完成的准备 <span>共 {advanceTasks.length} 项</span></h3>
             {timing.suggested_advance_start_at && <small>建议最早开始：{localTime(timing.suggested_advance_start_at, true)}</small>}
           </div>
-          <p>请按各项建议时间完成准备。冷冻、腌制等等待时间已计入整体总历时；实际完成操作或等够时间后，再勾选“已完成”。</p>
-          {advanceStartsInPast && <p className="result-advance-warning" role="status">建议的提前准备开始时间已经过去。如果尚未开始准备，可能无法按目标时间开饭；请返回修改开饭日期或时间并重新排程。系统不会假定你已经完成准备。</p>}
+          <p>请按建议时间完成准备。冷冻、腌制等等待时间已计入整体总历时；系统已自动排好提前准备阶段，无需逐项确认。</p>
+          {advanceStartsInPast && <p className="result-advance-warning" role="status">建议的提前准备开始时间已经过去，按当前目标时间可能无法完成全部准备。系统仍会生成可执行计划，你可以继续，或返回修改开饭日期或时间。</p>}
           {deadlinePassed && <p className="result-advance-warning" role="status">目标开饭时间 {deadlineLabel} 已经过去，这份计划无法按时执行，请返回修改开饭日期或时间。</p>}
           <ul>
             {advanceTasks.map((task, index) => {
@@ -109,40 +101,25 @@ export default function ManualScheduleResult({ schedule, selected, targetTime, t
               const durationSec = original?.duration_sec ?? task.end_offset_sec - task.start_offset_sec
               const start = advanceTaskStart(timing.suggested_advance_start_at, task.start_offset_sec)
               const end = advanceTaskStart(timing.suggested_advance_start_at, task.end_offset_sec)
-              const isPending = pending.has(task.task_id)
               return <li key={task.task_id}>
-                <label>
-                  <input type="checkbox" aria-label={`确认已完成：${dishName}第${index + 1}项准备`}
-                    disabled={!isPending || loading || reviewRequired}
-                    checked={!isPending || checkedIds.includes(task.task_id)}
-                    onChange={event => setCheckedIds(ids => event.target.checked ? [...ids, task.task_id] : ids.filter(id => id !== task.task_id))} />
-                  <span className="result-advance-task">
-                    <span className="result-advance-step-label"><span>第 {index + 1} 项</span><span>{dishName}</span><em>{isWaiting ? '等待 / 提前处理' : '动手准备'}</em></span>
-                    <b>{action}</b>
-                    <small className="result-advance-duration">{needsMinimum ? '至少需要' : '预计需要'} {formatDuration(durationSec)}</small>
-                    {start && end && <small className="result-advance-times">建议 {start} 开始 → {end} {needsMinimum ? '最早完成' : '预计完成'}</small>}
-                    <span className="result-advance-done">{isPending ? '完成后勾选此项' : '已确认完成'}</span>
-                  </span>
-                </label>
+                <div className="result-advance-task">
+                  <span className="result-advance-step-label"><span>第 {index + 1} 项</span><span>{dishName}</span><em>{isWaiting ? '等待 / 提前处理' : '动手准备'}</em></span>
+                  <b>{action}</b>
+                  <small className="result-advance-duration">{needsMinimum ? '至少需要' : '预计需要'} {formatDuration(durationSec)}</small>
+                  {start && end && <small className="result-advance-times">建议 {start} 开始 → {end} {needsMinimum ? '最早完成' : '预计完成'}</small>}
+                  <span className="result-advance-done">系统自动安排</span>
+                </div>
               </li>
             })}
           </ul>
-          {pending.size > 0 && !reviewRequired && <button type="button" className="secondary result-confirm-advance" disabled={loading || !allChecked} onClick={() => onConfirmAdvance?.([...confirmed, ...checkedIds])}>
-            {loading ? '正在确认…' : `确认 ${pending.size} 项提前准备已实际完成`}
-          </button>}
-          {confirmed.length > 0 && pending.size === 0 && !reviewRequired && <div className="result-check-badge success">全部提前准备已确认，可以开始正式烹饪</div>}
         </div>
       </> : <div className="result-metrics" aria-label="排程指标">
         <div><span>预计总用时</span><strong>{formatDuration(staged?.timing.total_elapsed_sec ?? metrics.makespan_sec)}</strong></div>
         <div><span>同出锅间隔</span><strong>{formatDuration(metrics.finish_spread_sec)}</strong></div>
         <div><span>排程任务</span><strong>{schedule.tasks.length} 步</strong></div>
       </div>}
-      {reviewRequired && <div className="result-advance-review" role="alert">
-        <strong>以下提前准备步骤需要人工核查，请返回修改后重新生成排程：</strong>
-        <ul>{staged!.review_required.map((item, index) => <li key={`${item.task_id}-${index}`}>{sourceById.get(item.task_id)?.action ?? '待核查的准备步骤'}：{item.reason}</li>)}</ul>
-      </div>}
       {!hasAdvance && deadlinePassed && <p className="result-advance-review" role="alert">目标开饭时间 {deadlineLabel} 已经过去，这份计划无法按时执行，请返回修改开饭日期或时间后重新排程。</p>}
-      {requiresStaged && !staged && <p className="result-advance-review">这是旧版本生成的排程，请返回修改并重新生成，以检查提前准备步骤。</p>}
+      {requiresStaged && !staged && <p className="result-advance-review">这是旧版本生成的排程，请返回修改并重新生成。</p>}
       <div className="result-menu">
         <h3>本次菜单 <span>{selected.length} 道</span></h3>
         <ul>{selected.map((recipe, index) => <li key={recipe.recipe_id}>
@@ -157,7 +134,7 @@ export default function ManualScheduleResult({ schedule, selected, targetTime, t
     <aside className="selection-panel summary-panel result-checks">
       <p className="eyebrow">本次计划</p><h2>排程检查</h2>
       <div className={`result-check-badge ${safe ? 'success' : 'warning'}`}>
-        {safe ? '已通过约束校验' : deadlinePassed ? '目标开饭时间已过去' : reviewRequired ? '提前准备存在待核查步骤' : pending.size ? '待确认提前准备' : '尚不可执行，请检查排程'}
+        {safe ? '已通过约束校验' : deadlinePassed ? '目标开饭时间已过去' : '尚不可执行，请检查排程'}
       </div>
       <div className="summary-row"><span>设备冲突</span><b>{metrics.device_conflicts} 项</b></div>
       <div className="summary-row"><span>依赖违规</span><b>{metrics.dependency_violations} 项</b></div>
