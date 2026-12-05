@@ -18,7 +18,7 @@ function recipeCardButton(name: string) {
 }
 
 async function flow(names: string[]) {
-  const manual = screen.queryByRole('button', { name: /手动精确配置/ })
+  const manual = screen.queryByRole('button', { name: /自定义编排/ })
   if (manual) fireEvent.click(manual)
   for (const name of names) fireEvent.click(await screen.findByRole('button', { name: new RegExp(name) }))
   fireEvent.click(screen.getByRole('button', { name: /下一步：配置厨房/ }))
@@ -48,10 +48,10 @@ it('keeps the landing page free of manual progress and moves it into manual conf
   expect(screen.getByText('灶序・CookFlow')).toBeInTheDocument()
   expect(screen.getByText('自然语言驱动规划')).toBeInTheDocument()
   expect(screen.getByText('自定义时序编排')).toBeInTheDocument()
-  expect(screen.getByText('开始规划')).toBeInTheDocument()
-  expect(screen.getByText('进入编排')).toBeInTheDocument()
+  expect(screen.getByText('开始智能规划')).toBeInTheDocument()
+  expect(screen.getByText('进入自定义编排')).toBeInTheDocument()
 
-  fireEvent.click(screen.getByRole('button', { name: /手动精确配置/ }))
+  fireEvent.click(screen.getByRole('button', { name: /自定义编排/ }))
   const steps = within(screen.getByRole('navigation', { name: '排程创建步骤' }))
   expect(steps.getAllByRole('button')).toHaveLength(4)
   expect(steps.getByRole('button', { name: /选择菜谱/ })).toHaveAttribute('aria-current', 'step')
@@ -67,7 +67,7 @@ it('does not show manual progress in Agent planning', async () => {
   vi.stubEnv('VITE_API_MODE', 'mock')
   const App = (await import('./App')).default
   render(<App />)
-  fireEvent.click(await screen.findByRole('button', { name: /AGENT 智能规划/ }))
+  fireEvent.click(await screen.findByRole('button', { name: /Agent 智能规划/ }))
   const stepper = within(screen.getByRole('navigation', { name: '排程创建步骤' }))
   expect(stepper.getAllByRole('button')).toHaveLength(3)
   expect(stepper.getByRole('button', { name: /收集需求/ })).toBeInTheDocument()
@@ -83,7 +83,7 @@ it('manual selection requires 3 dishes, allows 3-5, and never selects a sixth di
   render(<App />)
   await screen.findByText('服务已连接')
 
-  fireEvent.click(screen.getByRole('button', { name: /手动精确配置/ }))
+  fireEvent.click(screen.getByRole('button', { name: /自定义编排/ }))
   const next = screen.getByRole('button', { name: /下一步：配置厨房/ })
   expect(next).toBeDisabled()
 
@@ -135,7 +135,7 @@ it('HTTP: kitchen configuration reaches the real schedule request and the genera
   const App = (await import('./App')).default
   render(<App />)
 
-  fireEvent.click(await screen.findByRole('button', { name: /手动精确配置/ }))
+  fireEvent.click(await screen.findByRole('button', { name: /自定义编排/ }))
   for (const name of ['真实菜0', '真实菜1', '真实菜2']) fireEvent.click(await screen.findByRole('button', { name: new RegExp(name) }))
   fireEvent.click(screen.getByRole('button', { name: /下一步：配置厨房/ }))
   await screen.findByText('告诉我你的厨房现在有什么')
@@ -232,7 +232,7 @@ it('HTTP: advance preparation is included in total elapsed time and main executi
   vi.stubGlobal('fetch', fetcher)
   const App = (await import('./App')).default
   render(<App />)
-  fireEvent.click(await screen.findByRole('button', { name: /手动精确配置/ }))
+  fireEvent.click(await screen.findByRole('button', { name: /自定义编排/ }))
   for (const name of ['阶段菜0', '阶段菜1', '阶段菜2']) fireEvent.click(await screen.findByRole('button', { name: new RegExp(name) }))
   fireEvent.click(screen.getByRole('button', { name: /下一步：配置厨房/ }))
   await screen.findByText('告诉我你的厨房现在有什么')
@@ -274,7 +274,7 @@ it('HTTP: device validation failure stays on kitchen configuration and never cre
   const App = (await import('./App')).default
   render(<App />)
 
-  fireEvent.click(await screen.findByRole('button', { name: /手动精确配置/ }))
+  fireEvent.click(await screen.findByRole('button', { name: /自定义编排/ }))
   for (const name of ['校验菜0', '校验菜1', '校验菜2']) fireEvent.click(await screen.findByRole('button', { name: new RegExp(name) }))
   fireEvent.click(screen.getByRole('button', { name: /下一步：配置厨房/ }))
   await screen.findByText('告诉我你的厨房现在有什么')
@@ -333,7 +333,7 @@ it('Agent collects the plan, then shares the public confirmation and execution f
   const App = (await import('./App')).default
   render(<App />)
 
-  fireEvent.click(await screen.findByRole('button', { name: /AGENT 智能规划/ }))
+  fireEvent.click(await screen.findByRole('button', { name: /Agent 智能规划/ }))
   const input = await screen.findByRole('textbox', { name: '告诉智能助手你的做饭需求' })
   fireEvent.change(input, { target: { value: '安排今晚的做饭计划' } })
   fireEvent.click(screen.getByRole('button', { name: /发送/ }))
@@ -347,7 +347,7 @@ it('Agent collects the plan, then shares the public confirmation and execution f
   expect(agentStepper.getByRole('button', { name: /确认信息/ })).toHaveAttribute('aria-current', 'step')
   expect(agentStepper.getByRole('button', { name: /开始做饭/ })).toBeInTheDocument()
   expect(agentStepper.queryByRole('button', { name: /确认步骤/ })).not.toBeInTheDocument()
-  expect(screen.getByText(/Agent智能规划/)).toBeInTheDocument()
+  expect(screen.getByText(/Agent 智能规划/)).toBeInTheDocument()
   expect(screen.getByRole('button', { name: /返回修改需求/ })).toBeInTheDocument()
   expect(parseUrls).toHaveLength(3)
   expect(parseUrls.every(url => !url.includes('provider=llm'))).toBe(true)
@@ -373,7 +373,7 @@ it('requires a configured model before enabling the Agent conversation', async (
   vi.stubEnv('VITE_API_MODE', 'mock')
   const App = (await import('./App')).default
   render(<App />)
-  fireEvent.click(await screen.findByRole('button', { name: /AGENT 智能规划/ }))
+  fireEvent.click(await screen.findByRole('button', { name: /Agent 智能规划/ }))
   expect(screen.getByText('先说说你的做饭需求')).toBeInTheDocument()
   expect(screen.getByText('如果使用此功能，请先到右上角的设置配置大模型哦！')).toBeInTheDocument()
   expect(screen.getByLabelText('告诉智能助手你的做饭需求')).toBeDisabled()
@@ -385,7 +385,7 @@ it('persists the planning session and restores it after a refresh', async () => 
   let App = (await import('./App')).default
   const first = render(<App />)
   await screen.findByText('服务已连接')
-  fireEvent.click(screen.getByRole('button', { name: /手动精确配置/ }))
+  fireEvent.click(screen.getByRole('button', { name: /自定义编排/ }))
   await screen.findByText(recipeCatalog[0].name, { selector: '.recipe-card strong', exact: true })
   for (const recipe of recipeCatalog.slice(0, 3)) fireEvent.click(recipeCardButton(recipe.name))
   const saved = JSON.parse(localStorage.getItem('cookflow.session.v1')!)
@@ -406,7 +406,7 @@ it('reset button clears the persisted session and returns to the landing', async
   const App = (await import('./App')).default
   render(<App />)
   await screen.findByText('服务已连接')
-  fireEvent.click(screen.getByRole('button', { name: /手动精确配置/ }))
+  fireEvent.click(screen.getByRole('button', { name: /自定义编排/ }))
   await screen.findByText(recipeCatalog[0].name, { selector: '.recipe-card strong', exact: true })
   for (const recipe of recipeCatalog.slice(0, 3)) fireEvent.click(recipeCardButton(recipe.name))
   expect(JSON.parse(localStorage.getItem('cookflow.session.v1')!).selectedIds).toHaveLength(3)
@@ -425,7 +425,7 @@ it('exits the manual dish selection back to the homepage', async () => {
   render(<App />)
   await screen.findByText('服务已连接')
 
-  fireEvent.click(screen.getByRole('button', { name: /手动精确配置/ }))
+  fireEvent.click(screen.getByRole('button', { name: /自定义编排/ }))
   expect(await screen.findByText('选择今天要做的菜')).toBeInTheDocument()
   expect(screen.getByRole('button', { name: /返回主页/ })).toBeInTheDocument()
 

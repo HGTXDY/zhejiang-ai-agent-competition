@@ -71,7 +71,7 @@ export default function AgentPlanner({ step, catalog, loading, modelReady, offli
     <div className="understanding-grid"><div><span>开饭时间</span><b>{draft?.target_time ?? '待补充'}</b></div><div><span>做饭人数</span><b>{draft?.operator_count ? `${draft.operator_count} 人` : '待补充'}</b></div><div className="wide"><span>菜单</span><b>{draft?.recipes.length ? draft.recipes.map(item => item.name).join('、') : '待补充 3～5 道菜'}</b></div><div className="wide"><span>厨房设备</span><b>灶眼 {draft?.devices.stove_count ?? '？'} · 蒸箱 {draft?.devices.steamer_count ?? '？'} · 烤箱 {draft?.devices.oven_count ?? '？'} · 冰箱 {draft?.devices.refrigerator_count ?? '？'} · 洗碗机 {draft?.devices.dishwasher_count ?? '？'} · 烟机 {draft?.devices.range_hood_count ?? '？'} · 净水机 {draft?.devices.water_purifier_count ?? '？'}</b></div></div>
     <div className="tool-trace">{result?.tool_trace.map(item => <div className={item.status} key={item.name}><span>{item.status === 'completed' ? '✓' : '·'}</span>{item.label}</div>)}</div>
   </>
-  const emptyState = <div className="agent-empty"><b>Agent阶段只做两件事</b><ol><li>通过对话收集菜单、时间、人数和厨房条件</li><li>请你确认信息，再进入公共的菜谱步骤确认</li></ol></div>
+  const emptyState = <div className="agent-empty"><b>Agent 智能规划只做两件事</b><ol><li>通过对话收集菜单、时间、人数和厨房条件</li><li>请你确认信息，再进入公共的菜谱步骤确认</li></ol></div>
 
   if (step === 'recipes') {
     return <section className="agent-workspace">

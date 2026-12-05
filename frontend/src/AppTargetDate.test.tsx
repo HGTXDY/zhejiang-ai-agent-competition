@@ -125,7 +125,7 @@ function installHarness(options: { withAdvance?: boolean; advanceStart?: string 
 async function openKitchen() {
   const App = (await import('./App')).default
   render(<App />)
-  fireEvent.click(await screen.findByRole('button', { name: /手动精确配置/ }))
+  fireEvent.click(await screen.findByRole('button', { name: /自定义编排/ }))
   for (const name of NAMES) {
     // Recipe titles also appear inside other copy, so click the card itself.
     const card = screen.getByText(name, { selector: '.recipe-card strong', exact: true }).closest('button')
@@ -141,7 +141,7 @@ async function openKitchenMock() {
   const { recipeCatalog } = await import('./mock/recipes')
   const App = (await import('./App')).default
   render(<App />)
-  fireEvent.click(await screen.findByRole('button', { name: /手动精确配置/ }))
+  fireEvent.click(await screen.findByRole('button', { name: /自定义编排/ }))
   for (const recipe of recipeCatalog.slice(0, 3)) {
     const card = screen.getByText(recipe.name, { selector: '.recipe-card strong', exact: true }).closest('button')
     expect(card).not.toBeNull()
@@ -427,7 +427,7 @@ it('keeps the user-chosen date across a page refresh', async () => {
 
   let App = (await import('./App')).default
   const first = render(<App />)
-  fireEvent.click(await screen.findByRole('button', { name: /手动精确配置/ }))
+  fireEvent.click(await screen.findByRole('button', { name: /自定义编排/ }))
   const { recipeCatalog } = await import('./mock/recipes')
   for (const recipe of recipeCatalog.slice(0, 3)) {
     const card = screen.getByText(recipe.name, { selector: '.recipe-card strong', exact: true }).closest('button')
