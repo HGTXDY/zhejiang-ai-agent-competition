@@ -253,7 +253,15 @@ def create_app(app_store: ScheduleStore | None = None) -> FastAPI:
 
     @app.post("/agent/command")
     def agent_command(payload: dict[str, Any]) -> dict[str, Any]:
-        return interpret_command(payload)
+        # The model understands free-form on-site language; every ID it returns
+        # is re-validated against the live task/device/recipe lists and the
+        # deterministic rules remain the offline fallback.
+        client = None
+        try:
+            client = model_config.active_client()
+        except ValueError:
+            pass
+        return interpret_command(payload, client=client)
 
     @app.get("/recipes")
     def list_recipes(limit: int | None = None, q: str | None = None) -> dict[str, Any]:

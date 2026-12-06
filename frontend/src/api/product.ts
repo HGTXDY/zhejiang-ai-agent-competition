@@ -156,7 +156,7 @@ export class ProductApi {
   interpretAgentMessage(message: string, context?: AgentPlanContext) {
     return this.request<AgentPlanResponse>('/agent/plan', { message, context })
   }
-  interpretAgentCommand(payload: { message: string; tasks: unknown[]; recipes: RecipeSummary[]; devices?: { device_id: string; device_type: string }[]; target_time?: string; metrics?: unknown }) {
+  interpretAgentCommand(payload: { message: string; tasks: unknown[]; recipes: RecipeSummary[]; devices?: { device_id: string; device_type: string }[]; target_time?: string; metrics?: unknown; recent_messages?: { role: 'agent' | 'user'; text: string }[] }) {
     return this.request<AgentCommandResponse>('/agent/command', payload)
   }
   async listRecipes(): Promise<RecipeSummary[]> {

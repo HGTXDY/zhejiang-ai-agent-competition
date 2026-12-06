@@ -161,7 +161,7 @@ export default function ExecutionDashboard({ initialSchedule: providedSchedule, 
       const devices = api.getDevices?.() ?? resources
         .filter(resource => !resource.id.startsWith('operator_'))
         .map(resource => ({ device_id: resource.id, device_type: resource.id.replace(/_\d+$/, '') }))
-      return productApi.interpretAgentCommand({ message, tasks, recipes, devices, target_time: schedule.target_time, metrics: schedule.metrics })
+      return productApi.interpretAgentCommand({ message, tasks, recipes, devices, target_time: schedule.target_time, metrics: schedule.metrics, recent_messages: [...chatMessages.slice(-5), { role: 'user', text: message }] })
     }
     const mentionedTask = tasks.find(task => message.includes(task.action) || Boolean(task.dish_name && message.includes(task.dish_name))) ?? selected
     const recipe = recipes.find(item => message.includes(item.name))

@@ -318,3 +318,53 @@ def test_agent_command_covers_all_devices_status_and_compound_intents():
     assert compound["intent"] == "multi"
     assert compound["ready"] is True
     assert [action["intent"] for action in compound["actions"]] == ["task_delayed", "add_dish"]
+
+
+class _FakeCommandClient:
+    def __init__(self, reply: dict):
+        self._reply = json.dumps(reply, ensure_ascii=False)
+
+    def complete(self, system: str, user: str) -> str:
+        assert "现场烹饪指令理解器" in system
+        return self._reply
+
+
+def test_agent_command_model_understands_free_form_but_cannot_invent_ids():
+    from app.agent import interpret_command
+
+    tasks = [
+        {"task_id": "t1", "action": "香烤排骨", "dish_name": "香烤排骨", "status": "RUNNING"},
+        {"task_id": "t2", "action": "清蒸鲈鱼", "dish_name": "清蒸鲈鱼", "status": "PENDING"},
+    ]
+    devices = [{"device_id": "steamer_1", "device_type": "steamer"}]
+    payload = {
+        "message": "排骨那边耽搁了，大概晚一刻钟",
+        "tasks": tasks,
+        "recipes": [{"recipe_id": "fish", "name": "清蒸鲈鱼"}],
+        "devices": devices,
+    }
+
+    delay = interpret_command(payload, client=_FakeCommandClient({
+        "intent": "task_delayed", "reply": "收到", "task_id": "t1", "delay_minutes": 15,
+    }))
+    assert delay["intent"] == "task_delayed"
+    assert delay["task_id"] == "t1"
+    assert delay["delay_sec"] == 900
+    assert delay["ready"] is True
+
+    invented = interpret_command(
+        {**payload, "message": "蒸箱坏了"},
+        client=_FakeCommandClient({
+            "intent": "device_unavailable", "reply": "收到", "device_id": "not-a-real-device",
+        }),
+    )
+    assert invented["intent"] == "device_unavailable"
+    assert invented["device_id"] == "steamer_1"
+    assert invented["ready"] is True
+
+    fallback = interpret_command(
+        {**payload, "message": "蒸箱坏了"},
+        client=_FakeCommandClient({"intent": "unknown", "reply": "我不确定"}),
+    )
+    assert fallback["intent"] == "device_unavailable"
+    assert fallback["device_id"] == "steamer_1"

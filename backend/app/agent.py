@@ -444,7 +444,7 @@ def _interpret_single(payload: dict[str, Any], message: str) -> dict[str, Any]:
             count = count or 1
             return {
                 "intent": "add_device",
-                "reply": f"已识别新增{_DEVICE_TYPE_LABELS[device_type]} × {count}，将重新排程。",
+                "reply": _with_status_note(f"已识别新增{_DEVICE_TYPE_LABELS[device_type]} × {count}，将重新排程。", message),
                 "device_type": device_type,
                 "count": count,
                 "ready": True,
@@ -510,7 +510,7 @@ def _split_command_clauses(message: str) -> list[str]:
     return [clause.strip() for clause in re.split(r"[，,；;。]", message) if clause.strip()]
 
 
-def interpret_command(payload: dict[str, Any]) -> dict[str, Any]:
+def _interpret_command_rules(payload: dict[str, Any]) -> dict[str, Any]:
     message = str(payload.get("message") or "").strip()
     if not message:
         return {"intent": "unknown", "reply": "请告诉我现场发生了什么。", "ready": False}
@@ -546,3 +546,306 @@ def interpret_command(payload: dict[str, Any]) -> dict[str, Any]:
                 "ready": False,
             }
     return _interpret_single(payload, message)
+
+
+_COMMAND_MODEL_INTENTS = {
+    "task_delayed", "task_completed", "task_started", "device_unavailable",
+    "add_device", "add_dish", "status_answer", "multi", "unknown",
+}
+_COMMAND_INTENT_ALIASES = {
+    "delay": "task_delayed", "delayed": "task_delayed", "delay_task": "task_delayed",
+    "complete": "task_completed", "completed": "task_completed", "finish": "task_completed",
+    "start": "task_started", "started": "task_started",
+    "device_failure": "device_unavailable", "device_broken": "device_unavailable",
+    "add_ingredient": "add_dish", "add_recipe": "add_dish",
+    "status": "status_answer", "status_question": "status_answer",
+    "compound": "multi", "multiple": "multi",
+}
+
+
+def _command_task_summary(tasks: list[Any]) -> list[dict[str, Any]]:
+    summary = []
+    for task in tasks:
+        if not isinstance(task, dict):
+            continue
+        summary.append({
+            "task_id": str(task.get("task_id") or ""),
+            "action": str(task.get("action") or "")[:200],
+            "dish_name": str(task.get("dish_name") or ""),
+            "status": str(task.get("status") or ""),
+            "start_offset_sec": task.get("start_offset_sec"),
+            "end_offset_sec": task.get("end_offset_sec"),
+            "assigned_resources": [
+                str(resource) for resource in (task.get("assigned_resources") or [])
+            ],
+        })
+    return summary
+
+
+def _command_recent_messages(payload: dict[str, Any]) -> list[dict[str, str]]:
+    raw = payload.get("recent_messages")
+    if not isinstance(raw, list):
+        return []
+    messages = []
+    for item in raw[-8:]:
+        if not isinstance(item, dict):
+            continue
+        role = str(item.get("role") or "")
+        text = str(item.get("text") or "").strip()
+        if role in {"user", "agent"} and text:
+            messages.append({"role": role, "text": text[:500]})
+    return messages
+
+
+def _find_command_task(tasks: list[Any], raw: dict[str, Any], message: str) -> dict[str, Any] | None:
+    task_id = str(raw.get("task_id") or "").strip()
+    by_id = {str(task.get("task_id")): task for task in tasks if isinstance(task, dict)}
+    if task_id and task_id in by_id:
+        return by_id[task_id]
+    reference = str(raw.get("dish_name") or raw.get("action") or "").strip()
+    if reference:
+        selected = _select_task(tasks, reference)
+        if selected is not None:
+            return selected
+    return _select_task(tasks, message)
+
+
+def _find_command_recipe(recipes: list[Any], raw: dict[str, Any], message: str) -> dict[str, Any] | None:
+    recipe_id = str(raw.get("recipe_id") or "").strip()
+    by_id = {str(item.get("recipe_id")): item for item in recipes if isinstance(item, dict)}
+    if recipe_id and recipe_id in by_id:
+        return by_id[recipe_id]
+    dish_name = str(raw.get("dish_name") or "").strip()
+    candidates = sorted(
+        (item for item in recipes if isinstance(item, dict) and str(item.get("name") or "").strip()),
+        key=lambda item: len(str(item.get("name") or "")),
+        reverse=True,
+    )
+    for item in candidates:
+        name = str(item.get("name"))
+        if name == dish_name or name in message:
+            return item
+    return None
+
+
+def _command_multi_response(actions: list[dict[str, Any]]) -> dict[str, Any]:
+    labels = []
+    for action in actions:
+        if action["intent"] == "task_delayed":
+            labels.append(f"步骤延迟 {max(1, round((action.get('delay_sec') or 60) / 60))} 分钟")
+        elif action["intent"] == "add_dish":
+            labels.append("临时加菜")
+        elif action["intent"] == "add_device":
+            labels.append(f"新增{_DEVICE_TYPE_LABELS.get(action.get('device_type'), '设备')} {action.get('count', 1)} 台")
+        elif action["intent"] == "device_unavailable":
+            labels.append("设备故障")
+        else:
+            labels.append("现场调整")
+    return {
+        "intent": "multi",
+        "reply": "我识别到多项现场改动：" + "；".join(labels) + "。我会依次处理。",
+        "actions": actions,
+        "ready": True,
+    }
+
+
+def _with_status_note(reply: str, message: str) -> str:
+    if any(word in message for word in _COMMAND_STATUS_WORDS) and "重排后" not in reply:
+        return reply + "重排后我会按最新计划告诉你能否按时开饭。"
+    return reply
+
+
+def _sanitize_command_action(raw: dict[str, Any], payload: dict[str, Any], message: str) -> dict[str, Any] | None:
+    tasks = payload.get("tasks") if isinstance(payload.get("tasks"), list) else []
+    recipes = payload.get("recipes") if isinstance(payload.get("recipes"), list) else []
+    configured, explicit_devices = _configured_devices(payload, tasks)
+
+    intent = str(raw.get("intent") or "").strip()
+    intent = _COMMAND_INTENT_ALIASES.get(intent, intent)
+    if intent not in _COMMAND_MODEL_INTENTS:
+        return None
+
+    if intent == "unknown":
+        reply = str(raw.get("reply") or "").strip()[:600]
+        return {"intent": "unknown", "reply": reply or "我可以处理步骤开始/完成/延迟、设备故障、临时加菜和新增设备。", "ready": False}
+
+    if intent == "status_answer":
+        return {"intent": "status_answer", "reply": _status_reply(payload, tasks), "ready": False}
+
+    if intent in {"task_delayed", "task_completed", "task_started"}:
+        selected = _find_command_task(tasks, raw, message)
+        if selected is None:
+            return {
+                "intent": intent,
+                "reply": {
+                    "task_delayed": "请点选或说出发生延迟的菜/步骤。",
+                    "task_completed": "请点选或说出已经完成的菜/步骤。",
+                    "task_started": "请点选或说出已经开始的菜/步骤。",
+                }[intent],
+                "task_id": None,
+                **({"delay_sec": _delay_minutes(message) * 60} if intent == "task_delayed" else {}),
+                "ready": False,
+            }
+        status = selected.get("status")
+        locked = bool(selected.get("locked")) or status in {"COMPLETED", "LOCKED"}
+        if intent == "task_delayed":
+            delay_sec = raw.get("delay_sec")
+            if isinstance(raw.get("delay_minutes"), (int, float)) and not isinstance(raw.get("delay_minutes"), bool):
+                delay_sec = int(raw["delay_minutes"] * 60)
+            if isinstance(delay_sec, bool) or not isinstance(delay_sec, int) or delay_sec < 1:
+                delay_sec = _delay_minutes(message) * 60
+            delay_sec = min(delay_sec, 86400)
+            if status == "PENDING":
+                return {"intent": intent, "reply": "这一步还没开始，请先点“开始执行”，再上报延迟。", "task_id": selected.get("task_id"), "delay_sec": delay_sec, "ready": False}
+            if locked:
+                return {"intent": intent, "reply": "这一步已经完成并锁定，不能再调整。", "task_id": selected.get("task_id"), "delay_sec": delay_sec, "ready": False}
+            return {"intent": intent, "reply": _with_status_note("已识别步骤延迟，将重新计算后续安排。", message), "task_id": selected.get("task_id"), "delay_sec": delay_sec, "ready": True}
+        if intent == "task_completed":
+            if status not in {None, "RUNNING", "DELAYED"}:
+                return {"intent": intent, "reply": "这一步还没开始或已经结束，不能直接标记完成。", "task_id": selected.get("task_id"), "ready": False}
+            return {"intent": intent, "reply": _with_status_note("已识别步骤完成。", message), "task_id": selected.get("task_id"), "ready": True}
+        if status not in {None, "PENDING"}:
+            return {"intent": intent, "reply": "这一步已经开始了，不需要重复上报。", "task_id": selected.get("task_id"), "ready": False}
+        return {"intent": intent, "reply": _with_status_note("已识别步骤开始。", message), "task_id": selected.get("task_id"), "ready": True}
+
+    if intent == "device_unavailable":
+        device_id = str(raw.get("device_id") or "").strip()
+        device_id = device_id if device_id in {item["device_id"] for item in configured} else ""
+        device_type = str(raw.get("device_type") or "").strip() or _mentioned_device_type(message)
+        if not device_id and device_type:
+            picked, candidates = _pick_device(device_type, message, configured)
+            device_id = picked or ""
+            if not picked and explicit_devices:
+                label = _DEVICE_TYPE_LABELS.get(device_type, device_type)
+                return {
+                    "intent": intent,
+                    "reply": f"当前厨房没有配置{label}，不需要停用。",
+                    "device_id": None,
+                    "device_type": device_type,
+                    "ready": False,
+                }
+        if not device_id and not explicit_devices and device_type:
+            device_id = f"{device_type}_1"
+        if not device_id:
+            return {"intent": intent, "reply": "请说明是哪台设备不可用（如蒸箱、烤箱、灶台、冰箱）。", "device_id": None, "ready": False}
+        candidates = [item["device_id"] for item in configured if item["device_type"] == device_type] if device_type else []
+        if device_type and len(candidates) > 1:
+            reply = f"已识别{_DEVICE_TYPE_LABELS.get(device_type, device_type)}故障，先按{_device_short_label(device_id)}处理，将重新排程。"
+        else:
+            reply = "已识别设备异常，将重新安排。"
+        if any(word in message for word in _COMMAND_STATUS_WORDS):
+            reply += "重排后我会按最新计划告诉你能否按时开饭。"
+        return {"intent": intent, "reply": reply, "device_id": device_id, "ready": True}
+
+    if intent == "add_device":
+        device_type = str(raw.get("device_type") or "").strip() or _mentioned_device_type(message)
+        if device_type not in _DEVICE_TYPE_LABELS:
+            return {"intent": intent, "reply": "请说明要新增哪种设备（如灶台、烤箱、蒸箱）。", "device_type": None, "count": 1, "ready": False}
+        count = raw.get("count", 1)
+        if isinstance(count, bool) or not isinstance(count, int) or not 1 <= count <= 20:
+            count = 1
+        return {
+            "intent": intent,
+            "reply": _with_status_note(f"已识别新增{_DEVICE_TYPE_LABELS[device_type]} × {count}，将重新排程。", message),
+            "device_type": device_type,
+            "count": count,
+            "ready": True,
+        }
+
+    if intent == "add_dish":
+        recipe = _find_command_recipe(recipes, raw, message)
+        if recipe is None:
+            return {"intent": intent, "reply": "你想临时加哪一道菜？请说出菜谱库中的菜名。", "recipe_id": None, "ready": False}
+        name = str(recipe.get("name"))
+        already = any(task.get("dish_name") == name for task in tasks if isinstance(task, dict))
+        return {
+            "intent": intent,
+            "reply": _with_status_note(f"已识别{'再加一份' if already else '临时加菜'}：{name}，将追加到计划中。", message),
+            "recipe_id": recipe.get("recipe_id"),
+            "ready": True,
+        }
+
+    return None
+
+
+def _sanitize_model_command(raw: dict[str, Any], payload: dict[str, Any]) -> dict[str, Any] | None:
+    message = str(payload.get("message") or "").strip()
+    intent = _COMMAND_INTENT_ALIASES.get(str(raw.get("intent") or "").strip(), str(raw.get("intent") or "").strip())
+    if intent == "multi":
+        raw_actions = raw.get("actions")
+        actions = []
+        if isinstance(raw_actions, list):
+            for item in raw_actions[:4]:
+                if not isinstance(item, dict):
+                    continue
+                action = _sanitize_command_action(item, payload, message)
+                if action is not None and action["intent"] not in {"unknown", "status_answer"}:
+                    actions.append(action)
+        if len(actions) >= 2:
+            if all(action.get("ready") for action in actions):
+                return _command_multi_response(actions)
+            waiting = next(action for action in actions if not action.get("ready"))
+            return {"intent": "multi", "reply": "有一项改动还需要确认：" + str(waiting.get("reply") or "请补充信息。"), "actions": actions, "ready": False}
+        if len(actions) == 1:
+            action = actions[0]
+            if any(isinstance(item, dict) and _COMMAND_INTENT_ALIASES.get(str(item.get("intent")), str(item.get("intent"))) == "status_answer" for item in raw_actions):
+                action = {**action, "reply": str(action.get("reply") or "") + "重排后我会按最新计划告诉你能否按时开饭。"}
+            return action
+        return None
+    return _sanitize_command_action(raw, payload, message)
+
+
+def _interpret_command_model(payload: dict[str, Any], client: LLMClient) -> dict[str, Any] | None:
+    message = str(payload.get("message") or "").strip()
+    if not message:
+        return None
+    tasks = payload.get("tasks") if isinstance(payload.get("tasks"), list) else []
+    recipes = payload.get("recipes") if isinstance(payload.get("recipes"), list) else []
+    configured, _ = _configured_devices(payload, tasks)
+    metrics = payload.get("metrics") if isinstance(payload.get("metrics"), dict) else {}
+    prompt = render_prompt(
+        "command_user.txt",
+        user_message=message,
+        tasks_json=json.dumps(_command_task_summary(tasks), ensure_ascii=False, separators=(",", ":")),
+        devices_json=json.dumps(configured, ensure_ascii=False, separators=(",", ":")),
+        recipes_json=json.dumps(
+            [
+                {"recipe_id": str(item.get("recipe_id")), "name": str(item.get("name"))}
+                for item in recipes
+                if isinstance(item, dict)
+            ][:120],
+            ensure_ascii=False,
+            separators=(",", ":"),
+        ),
+        target_time=str(payload.get("target_time") or ""),
+        metrics_json=json.dumps(metrics, ensure_ascii=False, separators=(",", ":")),
+        recent_messages_json=json.dumps(_command_recent_messages(payload), ensure_ascii=False, separators=(",", ":")),
+    )
+    raw = _extract_json_object(client.complete(load_prompt("command_system.txt"), prompt))
+    return _sanitize_model_command(raw, payload)
+
+
+def interpret_command(payload: dict[str, Any], *, client: LLMClient | None = None) -> dict[str, Any]:
+    """Understand an execution command with the model, then validate every field.
+
+    The model only classifies intent and selects IDs from the supplied lists.
+    Task/device/recipe validation, state checks and event construction remain
+    deterministic. If the model is unavailable or returns an unusable object,
+    the rule interpreter keeps the execution chat working offline.
+    """
+    message = str(payload.get("message") or "").strip()
+    if not message:
+        return {"intent": "unknown", "reply": "请告诉我现场发生了什么。", "ready": False}
+    if client is not None:
+        try:
+            result = _interpret_command_model(payload, client)
+        except Exception:  # noqa: BLE001 - model transport/JSON failures must not break chat
+            result = None
+        if result is not None:
+            if result.get("intent") != "unknown":
+                return result
+            rule_result = _interpret_command_rules(payload)
+            if rule_result.get("intent") != "unknown":
+                return rule_result
+            return result
+    return _interpret_command_rules(payload)

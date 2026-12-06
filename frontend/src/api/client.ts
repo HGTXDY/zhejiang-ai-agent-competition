@@ -12,7 +12,7 @@ export interface CookFlowApi {
   addDish(current: DashboardSchedule, recipe: RecipeSummary): Promise<ReplanResult>
   addDevice(current: DashboardSchedule, deviceType: DeviceType, count?: number): Promise<ReplanResult>
   /** Devices from the accepted schedule request, including units not yet used. */
-  getDevices?(): { device_id: string; device_type: string }[]
+  getDevices?(): { device_id: string; device_type: string }[] | undefined
 }
 
 const RESOURCE_LABELS: Record<string, string> = {
@@ -106,8 +106,9 @@ export class HttpCookFlowApi implements CookFlowApi {
   constructor(private readonly baseUrl = import.meta.env.VITE_API_BASE_URL ?? 'http://127.0.0.1:8000') {
     this.scheduleRequest = loadPersistedScheduleRequest()
   }
-  getDevices(): { device_id: string; device_type: string }[] {
-    const devices = (this.scheduleRequest?.device_config as { devices?: Array<{ device_id: string; device_type: string }> } | undefined)?.devices ?? []
+  getDevices(): { device_id: string; device_type: string }[] | undefined {
+    if (!this.scheduleRequest) return undefined
+    const devices = (this.scheduleRequest.device_config as { devices?: Array<{ device_id: string; device_type: string }> }).devices ?? []
     return devices.map(device => ({ device_id: device.device_id, device_type: device.device_type }))
   }
   setScheduleRequest(request: ScheduleRequest): void {
