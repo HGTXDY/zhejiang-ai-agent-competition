@@ -100,8 +100,11 @@ it('keeps the last valid draft and explains a temporary model failure', async ()
   send('晚上六点半开饭')
   await screen.findByText('收到新的开饭时间。')
   await waitFor(() => expect(mockedInterpret).toHaveBeenCalledTimes(3))
-  expect(mockedInterpret.mock.calls[1][2]).toEqual(validPlan.draft)
-  expect(mockedInterpret.mock.calls[2][2]).toEqual(validPlan.draft)
+  expect(mockedInterpret.mock.calls[1][2]).toMatchObject(validPlan.draft)
+  expect(mockedInterpret.mock.calls[2][2]).toMatchObject(validPlan.draft)
+  const context = mockedInterpret.mock.calls[2][2] as { last_reply?: string; recent_messages?: { role: string; text: string }[] }
+  expect(context.last_reply).toBe(validPlan.reply)
+  expect(context.recent_messages?.[context.recent_messages.length - 1]).toEqual({ role: 'user', text: '晚上六点半开饭' })
 })
 
 it('restores the chat history after being remounted', async () => {

@@ -58,6 +58,13 @@ export interface AgentPlanDraft {
   operator_count: number | null
   devices: Partial<Pick<KitchenConfig, 'stove_count' | 'steamer_count' | 'oven_count' | 'refrigerator_count' | 'dishwasher_count' | 'range_hood_count' | 'water_purifier_count'>>
 }
+export interface AgentPlanContext extends AgentPlanDraft {
+  /** Rejected names from the previous turn, so a follow-up "换成…" can
+   * replace the dish the assistant actually asked about. */
+  unmatched_recipe_names?: string[]
+  last_reply?: string
+  recent_messages?: { role: 'agent' | 'user'; text: string }[]
+}
 export interface AgentPlanResponse {
   intent: 'create_schedule' | 'answer_question'
   reply: string
@@ -68,7 +75,7 @@ export interface AgentPlanResponse {
   tool_trace: { name: string; status: 'completed' | 'waiting'; label: string }[]
 }
 export interface AgentCommandResponse {
-  intent: 'add_dish' | 'device_unavailable' | 'task_delayed' | 'task_completed' | 'task_started' | 'add_device' | 'unknown'
+  intent: 'add_dish' | 'device_unavailable' | 'task_delayed' | 'task_completed' | 'task_started' | 'add_device' | 'status_answer' | 'multi' | 'unknown'
   reply: string
   ready: boolean
   recipe_id?: string | null
@@ -77,4 +84,5 @@ export interface AgentCommandResponse {
   device_type?: DeviceType | null
   count?: number
   delay_sec?: number
+  actions?: AgentCommandResponse[]
 }

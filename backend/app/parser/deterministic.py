@@ -145,6 +145,14 @@ _WAIT_DEFAULT_DURATION_SEC = 600
 
 _BEGIN_ACTIONS = re.compile(r"放入|倒入|加入|撒|淋|刷|抹|铺|摆|码|盖|封|塞入|挤入")
 _END_ACTIONS = re.compile(r"取出|捞出|盛出|装盘|装碗|翻面|关火")
+# Taking food out of a device is hands-on work unless the same clause puts it
+# back for more cooking. Without this guard, "从冰箱取出面团后擀开" inherits
+# the refrigerator's one-hour default and occupies a fridge it no longer uses.
+_TAKE_OUT_STEP = re.compile(
+    r"(?:从|把|将)[^，。；,;]{0,24}(?:冰箱|烤箱|蒸箱|蒸锅|蒸烤盘|灶台|灶具)"
+    r"[^，。；,;]{0,12}(?:取出|拿出|端出|夹出|倒出)"
+)
+_PUT_BACK_STEP = re.compile(r"(?:放入|放进|置于|送入|继续|再蒸|再烤|再加热|回炉)")
 _MANUAL_ACTIONS = re.compile(r"切|剁|洗|拌|搅|翻|放|取|捞|盛|装|封|裹|刷|抹|搓|揉|擀|包|塞|倒|撒|淋|压|挑|削|剥|打|挤|混|抓|码|铺|摆|盖")
 _WAIT_KEYWORDS = re.compile(r"静置|醒发|发酵|松弛|饧|浸泡|泡发|泡软|晾")
 _CLAUSE_SPLIT = re.compile(r"[，。；、,;！？!?\s]+")
@@ -450,8 +458,9 @@ class DeterministicParserAdapter:
     ) -> dict[str, Any]:
         task_id = f"{recipe_id}_{index:02d}{suffix}"
         duration = extract_duration_sec(text)
-        device_type = None if force_manual else detect_device_type(text)
-        is_wait = device_type is None and not force_manual and (force_wait or _is_wait(text))
+        take_out_manual = bool(_TAKE_OUT_STEP.search(text)) and not bool(_PUT_BACK_STEP.search(text))
+        device_type = None if force_manual or take_out_manual else detect_device_type(text)
+        is_wait = device_type is None and not force_manual and not take_out_manual and (force_wait or _is_wait(text))
 
         base: dict[str, Any] = {
             "schema_version": "1.0",

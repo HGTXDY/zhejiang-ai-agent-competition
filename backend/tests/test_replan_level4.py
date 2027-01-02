@@ -193,6 +193,7 @@ def test_unavailable_last_compatible_device_fails_atomically():
         step(request, current, 'DEVICE_UNAVAILABLE', {'device_id': 'stove_burner_1'}, 1)
     assert exc.value.code == 'SCHEDULE_INFEASIBLE'
     assert any(item['code'] == 'NO_COMPATIBLE_DEVICE' for item in exc.value.details)
+    assert '无法重排' in exc.value.message
     assert (request, current) == snapshot
 
 

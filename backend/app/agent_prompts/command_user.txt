@@ -1,0 +1,22 @@
+请理解下面这条现场指令，并严格按系统提示的 JSON 合同输出。
+
+当前消息：
+$user_message
+
+当前任务（只能从这里选 task_id）：
+$tasks_json
+
+当前设备（只能从这里选 device_id）：
+$devices_json
+
+可选菜谱（只能从这里选 recipe_id）：
+$recipes_json
+
+目标开饭时间：
+$target_time
+
+当前指标：
+$metrics_json
+
+最近对话（用于理解“那……”“换成……”等指代）：
+$recent_messages_json
