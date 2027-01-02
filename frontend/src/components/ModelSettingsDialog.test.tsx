@@ -35,7 +35,7 @@ it('keeps model fields inactive for deterministic parsing and enables them for A
   expect(screen.getByLabelText(/^服务地址/)).toBeDisabled()
   expect(screen.getByRole('button', { name: '测试连接' })).toBeDisabled()
 
-  fireEvent.click(screen.getByText('智能模式'))
+  fireEvent.click(screen.getByText('AI 解析'))
   expect(screen.getByLabelText(/^服务地址/)).toBeEnabled()
   expect(screen.getByLabelText(/^服务模型/)).toBeEnabled()
   expect(screen.getByLabelText(/^访问密钥/)).toBeEnabled()

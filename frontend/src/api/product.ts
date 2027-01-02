@@ -32,14 +32,12 @@ export interface InitialRequest extends ScheduleRequest { schema_version: '1.0';
 export interface StagedPlanResponse {
   schema_version: '1.0'
   request_id: string
-  status: 'READY' | 'PREPARATION_REQUIRED' | 'NEEDS_REVIEW'
+  status: 'READY'
   can_start_main: boolean
   advance_task_ids: string[]
-  pending_advance_task_ids: string[]
-  review_required: { task_id: string; reason: string }[]
   advance_schedule: ScheduleResponse | null
   main_schedule: ScheduleResponse
-  executable_main_request: InitialRequest | null
+  executable_main_request: InitialRequest
   timing: {
     target_ready_at: string | null
     suggested_advance_start_at: string | null
@@ -196,19 +194,17 @@ export class ProductApi {
   }
   async createStagedSchedule(ids: string[], kitchen: KitchenConfig, parsed: ParseResult[]) {
     const request = await this.makeInitialRequest(ids, kitchen, parsed)
-    const plan = await this.confirmStagedSchedule(request, [])
+    const plan = await this.requestStagedSchedule(request)
     return { request, plan, schedule: toDashboard(plan.main_schedule, request.tasks) }
   }
-  async confirmStagedSchedule(request: InitialRequest, confirmedIds: string[]): Promise<StagedPlanResponse> {
+  async requestStagedSchedule(request: InitialRequest): Promise<StagedPlanResponse> {
     const plan = await this.request<StagedPlanResponse>('/schedules/staged', {
-      schedule_request: request, confirmed_advance_task_ids: confirmedIds,
+      schedule_request: request,
     })
     const taskIds = new Set(request.tasks.map(task => task.task_id))
     const advance = new Set(plan.advance_task_ids)
     const mainIds = plan.main_schedule?.tasks?.map(task => task.task_id) ?? []
-    const pending = new Set(plan.pending_advance_task_ids)
     const advanceTasks = plan.advance_schedule?.tasks ?? []
-    const confirmed = new Set(confirmedIds)
     const timing = plan.timing
     if (plan.request_id !== request.request_id
       || !plan.main_schedule?.validation?.valid
@@ -225,11 +221,9 @@ export class ProductApi {
       || mainIds.length + advance.size !== taskIds.size
       || mainIds.some(id => !taskIds.has(id) || advance.has(id))
       || [...advance].some(id => !taskIds.has(id))
-      || [...pending].some(id => !advance.has(id))
-      || (plan.can_start_main && [...advance].some(id => !confirmed.has(id)))
-      || (plan.can_start_main !== Boolean(plan.executable_main_request))
-      || (plan.can_start_main && (plan.pending_advance_task_ids.length > 0 || plan.review_required.length > 0))
-      || (plan.can_start_main && plan.executable_main_request?.request_id !== plan.main_schedule.request_id)
+      || plan.can_start_main !== true
+      || !plan.executable_main_request
+      || plan.executable_main_request.request_id !== plan.main_schedule.request_id
     ) throw new Error('分阶段排程响应校验失败，请重新生成排程')
     return plan
   }

@@ -138,7 +138,7 @@ export default function App() {
       if (isHttp && planSource === 'manual') {
         const result = await productApi.createStagedSchedule(selectedIds, kitchen, parsed)
         setStagedPlan(result.plan); setStagedRequest(result.request)
-        if (result.plan.can_start_main && result.plan.executable_main_request) api.setScheduleRequest(result.plan.executable_main_request)
+        if (result.plan.executable_main_request) api.setScheduleRequest(result.plan.executable_main_request)
         setSchedule({ ...result.schedule, target_time: kitchen.target_time, target_ready_at: targetIso ?? undefined, tasks: result.schedule.tasks.map(task => ({ ...task, dish_name: selected.find(recipe => recipe.recipe_id === task.dish_id)?.name })) })
       } else if (isHttp) {
         // Keep the teammate's Agent path on the standard schedule endpoint.
@@ -154,26 +154,11 @@ export default function App() {
       setExecutionStarted(false); setStep('result')
     })
   }
-  async function confirmAdvance(confirmedTaskIds: string[]) {
-    await run(async () => {
-      if (!isHttp || !stagedRequest || !stagedPlan) throw new Error('提前准备信息已失效，请重新生成排程')
-      if (confirmedTaskIds.length !== stagedPlan.advance_task_ids.length ||
-          new Set(confirmedTaskIds).size !== confirmedTaskIds.length ||
-          confirmedTaskIds.some(id => !stagedPlan.advance_task_ids.includes(id))) {
-        throw new Error('请先确认全部提前准备步骤')
-      }
-      const plan = await productApi.confirmStagedSchedule(stagedRequest, confirmedTaskIds)
-      if (!plan.can_start_main || !plan.executable_main_request) throw new Error('仍有未完成或需要核查的提前准备步骤')
-      api.setScheduleRequest(plan.executable_main_request)
-      const schedule = toDashboard(plan.main_schedule, stagedRequest.tasks)
-      setStagedPlan(plan)
-      setSchedule({ ...schedule, target_time: kitchen.target_time, target_ready_at: targetIso ?? undefined, tasks: schedule.tasks.map(task => ({ ...task, dish_name: selected.find(recipe => recipe.recipe_id === task.dish_id)?.name })) })
-    })
-  }
   function startManualExecution() {
     if (isHttp) {
-      if (!stagedPlan?.can_start_main || !stagedPlan.executable_main_request) return
-      // Rehydrate replan context after a reload; preview plans are never executable.
+      if (!stagedPlan?.executable_main_request) return
+      // Rehydrate replan context after a reload; the main request is always
+      // executable now that advance preparation is scheduled automatically.
       api.setScheduleRequest(stagedPlan.executable_main_request)
     }
     setExecutionStarted(true)
@@ -239,7 +224,7 @@ export default function App() {
       <div className="brand"><div className="brand-mark" aria-hidden="true">灶</div><div><strong>灶序・CookFlow</strong><span>智能做饭指挥台</span></div></div>
       <div className="topbar-actions">
         <div className="product-status"><span className="status-dot" />服务已连接</div>
-        <div className="model-mode-status"><span className={modelSettings.parser_provider === 'llm' ? (modelSettings.ready ? 'model-pulse active' : 'model-pulse warning') : 'model-pulse'} />{modelSettings.parser_provider === 'llm' && modelSettings.ready ? '智能模式' : '稳定模式'}</div>
+        <div className="model-mode-status"><span className={modelSettings.parser_provider === 'llm' ? (modelSettings.ready ? 'model-pulse active' : 'model-pulse warning') : 'model-pulse'} />{modelSettings.parser_provider === 'llm' && modelSettings.ready ? 'AI 解析' : '规则解析'}</div>
         <button type="button" className="reset-trigger" onClick={resetPlanning}>重置</button>
         <button type="button" className="model-settings-trigger" aria-label="打开智能解析设置" onClick={() => setModelSettingsOpen(true)}>
           <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 15.2a3.2 3.2 0 1 0 0-6.4 3.2 3.2 0 0 0 0 6.4Z" /><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.9l.1.1-2.8 2.8-.1-.1a1.7 1.7 0 0 0-1.9-.3 1.7 1.7 0 0 0-1 1.6v.2h-4V21a1.7 1.7 0 0 0-1-1.6 1.7 1.7 0 0 0-1.9.3l-.1.1L4.2 17l.1-.1a1.7 1.7 0 0 0 .3-1.9A1.7 1.7 0 0 0 3 14H2.8v-4H3a1.7 1.7 0 0 0 1.6-1 1.7 1.7 0 0 0-.3-1.9L4.2 7 7 4.2l.1.1a1.7 1.7 0 0 0 1.9.3A1.7 1.7 0 0 0 10 3v-.2h4V3a1.7 1.7 0 0 0 1 1.6 1.7 1.7 0 0 0 1.9-.3l.1-.1L19.8 7l-.1.1a1.7 1.7 0 0 0-.3 1.9 1.7 1.7 0 0 0 1.6 1h.2v4H21a1.7 1.7 0 0 0-1.6 1Z" /></svg>
@@ -259,7 +244,7 @@ export default function App() {
       {planningMode === 'manual' && step === 'recipes' && <RecipeStep recipes={visibleRecipes} selected={selected} selectedIds={selectedIds} query={query} loading={loading || catalogLoading} onQuery={setQuery} onToggle={toggleRecipe} onExit={() => setPlanningMode('choose')} onNext={() => void continueToKitchen()} />}
       {planningMode === 'manual' && step === 'kitchen' && <KitchenStep kitchen={kitchen} selected={selected} loading={loading} targetIssue={targetIssue} onChange={updateKitchen} onBack={() => setStep('recipes')} onNext={() => void continueToConfirm()} />}
       {planningMode !== 'choose' && step === 'confirm' && <ConfirmStep source={planSource} kitchen={kitchen} targetReadyAt={targetIso} selected={selected} parsed={parsed} confirmed={confirmed} loading={loading} setConfirmed={setConfirmed} onBack={() => setStep(planSource === 'agent' ? 'recipes' : 'kitchen')} onSubmit={() => void createSchedule()} />}
-      {planningMode === 'manual' && manualFlow && step === 'result' && schedule && !executionStarted && <ManualScheduleResult schedule={schedule} selected={selected} targetTime={kitchen.target_time} targetReadyAt={targetIso} loading={loading} staged={stagedPlan} sourceTasks={stagedRequest?.tasks ?? []} requiresStaged={isHttp} onConfirmAdvance={ids => void confirmAdvance(ids)} onRevise={reviseGeneratedPlan} onStart={startManualExecution} />}
+      {planningMode === 'manual' && manualFlow && step === 'result' && schedule && !executionStarted && <ManualScheduleResult schedule={schedule} selected={selected} targetTime={kitchen.target_time} targetReadyAt={targetIso} loading={loading} staged={stagedPlan} sourceTasks={stagedRequest?.tasks ?? []} requiresStaged={isHttp} onRevise={reviseGeneratedPlan} onStart={startManualExecution} />}
       {planningMode === 'agent' && step === 'result' && schedule && !executionStarted && <section className="setup-grid"><div className="setup-main"><div className="compact-heading"><p className="eyebrow">排程成功</p><h2>排程已生成</h2><p className="setup-copy">做饭计划已经准备好。开始后将直接使用刚刚生成的这份排程。</p></div><div className="setup-actions"><button className="secondary" disabled={loading} onClick={reviseGeneratedPlan}>← 返回修改</button><button className="primary" disabled={loading} onClick={() => setExecutionStarted(true)}>开始做饭 →</button></div></div><aside className="selection-panel summary-panel"><p className="eyebrow">本次计划</p><h2>{selected.length} 道菜</h2><div className="summary-row"><span>目标开饭时间</span><b>{formatLocalDateTime(targetIso) ?? kitchen.target_time}</b></div><div className="summary-row"><span>排程编号</span><b>{schedule.schedule_id}</b></div></aside></section>}
     </section>
     {modelSettingsOpen && <ModelSettingsDialog open settings={modelSettings} busy={modelBusy} onClose={() => setModelSettingsOpen(false)} onSave={updateModelSettings} onTest={testModelSettings} onReset={resetModelSettings} />}
@@ -296,5 +281,5 @@ function TaskSummary({ task }: { task: ParsedTask }) {
 }
 
 function ConfirmStep({ source, kitchen, targetReadyAt, selected, onBack, onSubmit, loading, parsed, confirmed, setConfirmed }: { source: PlanSource; parsed: ParseResult[]; confirmed: boolean; setConfirmed: (value: boolean) => void; kitchen: KitchenConfig; targetReadyAt: string | null; selected: RecipeSummary[]; onBack: () => void; onSubmit: () => void; loading: boolean }) {
-  return <section className="confirm-grid"><div className="confirm-main"><div className="compact-heading"><p className="eyebrow">菜谱步骤{source === 'agent' ? ' · Agent智能规划' : ''}</p><h2>确认菜谱解析结果</h2><p className="setup-copy">请看看步骤、用时和设备是否符合你的实际做法。这里仅展示做饭时真正需要的信息。</p></div><div className="confirm-results">{selected.map(recipe => { const result = parsed.find(item => item.recipe_id === recipe.recipe_id); return <article className="parse-card" key={recipe.recipe_id}><div><strong>{recipe.name}</strong><span className="parse-status">{result ? '已理解' : '已检查'}</span></div>{result?.tasks?.length ? <ol className="friendly-task-list">{result.tasks.map(task => <TaskSummary key={task.task_id} task={task} />)}</ol> : <p>{recipe.preview}</p>}</article> })}</div></div><aside className="selection-panel summary-panel"><p className="eyebrow">开饭计划</p><h2>准备安排时间</h2><div className="summary-row"><span>开饭时间</span><b>{formatLocalDateTime(targetReadyAt) ?? kitchen.target_time}</b></div><div className="summary-row"><span>做饭人数</span><b>{kitchen.operator_count} 人</b></div><div className="summary-row"><span>厨房设备</span><b>{kitchen.stove_count} 个灶眼 · {kitchen.steamer_count} 台蒸箱 · {kitchen.oven_count} 台烤箱 · {kitchen.refrigerator_count ?? 0} 台冰箱 · {kitchen.dishwasher_count ?? 0} 台洗碗机 · {kitchen.range_hood_count ?? 0} 台烟机 · {kitchen.water_purifier_count ?? 0} 台净水机</b></div><div className="setup-actions summary-actions"><button className="secondary" disabled={loading} onClick={onBack}>{source === 'agent' ? '← 返回修改需求' : '← 返回配置'}</button><label><input type="checkbox" checked={confirmed} onChange={event => setConfirmed(event.target.checked)} />以上步骤符合实际做法</label><button className="primary wide" disabled={loading || !confirmed} onClick={onSubmit}>{loading ? '正在安排…' : '生成初始排程 →'}</button></div></aside><div className="mobile-confirm-dock"><label><input type="checkbox" checked={confirmed} onChange={event => setConfirmed(event.target.checked)} />步骤符合实际做法</label><button className="primary" disabled={loading || !confirmed} onClick={onSubmit}>{loading ? '正在安排…' : '生成计划'}</button></div></section>
+  return <section className="confirm-grid"><div className="confirm-main"><div className="compact-heading"><p className="eyebrow">菜谱步骤{source === 'agent' ? ' · Agent 智能规划' : ''}</p><h2>确认菜谱解析结果</h2><p className="setup-copy">请看看步骤、用时和设备是否符合你的实际做法。这里仅展示做饭时真正需要的信息。</p></div><div className="confirm-results">{selected.map(recipe => { const result = parsed.find(item => item.recipe_id === recipe.recipe_id); return <article className="parse-card" key={recipe.recipe_id}><div><strong>{recipe.name}</strong><span className="parse-status">{result ? '已理解' : '已检查'}</span></div>{result?.tasks?.length ? <ol className="friendly-task-list">{result.tasks.map(task => <TaskSummary key={task.task_id} task={task} />)}</ol> : <p>{recipe.preview}</p>}</article> })}</div></div><aside className="selection-panel summary-panel"><p className="eyebrow">开饭计划</p><h2>准备安排时间</h2><div className="summary-row"><span>开饭时间</span><b>{formatLocalDateTime(targetReadyAt) ?? kitchen.target_time}</b></div><div className="summary-row"><span>做饭人数</span><b>{kitchen.operator_count} 人</b></div><div className="summary-row"><span>厨房设备</span><b>{kitchen.stove_count} 个灶眼 · {kitchen.steamer_count} 台蒸箱 · {kitchen.oven_count} 台烤箱 · {kitchen.refrigerator_count ?? 0} 台冰箱 · {kitchen.dishwasher_count ?? 0} 台洗碗机 · {kitchen.range_hood_count ?? 0} 台烟机 · {kitchen.water_purifier_count ?? 0} 台净水机</b></div><div className="setup-actions summary-actions"><button className="secondary" disabled={loading} onClick={onBack}>{source === 'agent' ? '← 返回修改需求' : '← 返回配置'}</button><label><input type="checkbox" checked={confirmed} onChange={event => setConfirmed(event.target.checked)} />以上步骤符合实际做法</label><button className="primary wide" disabled={loading || !confirmed} onClick={onSubmit}>{loading ? '正在安排…' : '生成初始排程 →'}</button></div></aside><div className="mobile-confirm-dock"><label><input type="checkbox" checked={confirmed} onChange={event => setConfirmed(event.target.checked)} />步骤符合实际做法</label><button className="primary" disabled={loading || !confirmed} onClick={onSubmit}>{loading ? '正在安排…' : '生成计划'}</button></div></section>
 }

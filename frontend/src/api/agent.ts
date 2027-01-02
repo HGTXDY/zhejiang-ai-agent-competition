@@ -11,11 +11,11 @@ export async function interpretAgentMessage(message: string, catalog: RecipeSumm
 export function draftToKitchen(draft: AgentPlanDraft): KitchenConfig {
   const targetTime = draft.target_time
   const operatorCount = draft.operator_count
-  if (!targetTime || operatorCount === null || !Number.isInteger(operatorCount) || operatorCount < 1) throw new Error('Agent 规划信息尚未完整')
+  if (!targetTime || operatorCount === null || !Number.isInteger(operatorCount) || operatorCount < 1) throw new Error('Agent 智能规划信息尚未完整')
   const requiredDevices = ['stove_count', 'steamer_count', 'oven_count', 'refrigerator_count', 'dishwasher_count', 'range_hood_count', 'water_purifier_count'] as const
   for (const field of requiredDevices) {
     const value = draft.devices[field]
-    if (!Number.isInteger(value) || (value ?? -1) < 0) throw new Error('Agent 厨房设备信息尚未完整')
+    if (!Number.isInteger(value) || (value ?? -1) < 0) throw new Error('Agent 智能规划厨房设备信息尚未完整')
   }
   return {
     target_time: targetTime,

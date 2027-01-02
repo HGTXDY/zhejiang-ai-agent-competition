@@ -28,18 +28,18 @@ function ModeFlow({ steps }: { steps: ModeStep[] }) {
 }
 
 export default function PlanningModeChooser({ onAgent, onManual }: Props) {
-  return <section className="mode-chooser" aria-label="选择规划方式">
+  return <section className="mode-chooser" aria-label="选择编排方式">
     <button className="mode-card agent-mode" onClick={onAgent}>
-      <div className="mode-card-top"><span className="mode-icon"><AgentIcon /></span><span className="mode-kicker">AGENT 智能规划</span><span className="mode-index">01 / 02</span></div>
+      <div className="mode-card-top"><span className="mode-icon"><AgentIcon /></span><span className="mode-kicker">Agent 智能规划</span><span className="mode-index">01 / 02</span></div>
       <div className="mode-card-copy"><strong>自然语言驱动规划</strong><p>输入用餐诉求，自动解析菜谱、校验设备约束，输出协同烹饪时序。</p></div>
       <ModeFlow steps={agentSteps} />
-      <span className="mode-action">开始规划 <b>→</b></span>
+      <span className="mode-action">开始智能规划 <b>→</b></span>
     </button>
     <button className="mode-card manual-mode" onClick={onManual}>
-      <div className="mode-card-top"><span className="mode-icon"><ManualIcon /></span><span className="mode-kicker">手动精确配置</span><span className="mode-index">02 / 02</span></div>
+      <div className="mode-card-top"><span className="mode-icon"><ManualIcon /></span><span className="mode-kicker">自定义编排</span><span className="mode-index">02 / 02</span></div>
       <div className="mode-card-copy"><strong>自定义时序编排</strong><p>挑选菜品组合，配置人数、厨电与时间，手动微调烹饪执行方案。</p></div>
       <ModeFlow steps={manualSteps} />
-      <span className="mode-action">进入编排 <b>→</b></span>
+      <span className="mode-action">进入自定义编排 <b>→</b></span>
     </button>
   </section>
 }

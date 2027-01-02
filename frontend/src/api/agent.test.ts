@@ -42,6 +42,6 @@ describe('Agent kitchen conversion', () => {
       devices: { ...completeDraft.devices },
     }
     delete incomplete.devices.water_purifier_count
-    expect(() => draftToKitchen(incomplete)).toThrow('Agent 厨房设备信息尚未完整')
+    expect(() => draftToKitchen(incomplete)).toThrow('Agent 智能规划厨房设备信息尚未完整')
   })
 })
