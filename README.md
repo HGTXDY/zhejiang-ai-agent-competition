@@ -127,6 +127,10 @@ MODEL_PARSER_PROVIDER=deterministic  # 确认配置可用后可改为 llm
 
 任何代码、Prompt、配置、契约或文档变更都必须通过工作分支 → PR → 双人交叉 Review → CI → 合并，禁止直接向 `main` 推送。详细规则见 [CONTRIBUTING.md](CONTRIBUTING.md) 和 [.github/merge-policy.md](.github/merge-policy.md)。
 
+## 开源协议
+
+本项目基于 [MIT License](LICENSE) 开源。
+
 ## 核心文档
 
 - [PRD 基线](docs/product/PRD_BASELINE.md)
@@ -138,3 +142,4 @@ MODEL_PARSER_PROVIDER=deterministic  # 确认配置可用后可改为 llm
 - [模块分工](docs/project/MODULE_OWNERSHIP.md)
 - [开发流程](DEVELOPMENT.md)
 - [交付演示清单](delivery/demo-checklist.md)
+- [开源协议（MIT）](LICENSE)
