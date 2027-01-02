@@ -71,6 +71,22 @@ PYTHONPATH=backend:. uvicorn app.main:app --app-dir backend --reload
 
 API 文档启动后位于 `/docs`；健康检查位于 `/health`。固定请求样例见 `fixtures/v1/four-dish-normal.json`。
 
+### Agent Skill 与命令行
+
+[CookFlow Skill](.agents/skills/cookflow/SKILL.md) 描述了 Agent 如何查菜谱、解析任务、生成多菜排程并按现场事件重排。按上面的步骤启动后端，在仓库根目录运行这些命令：
+
+```bash
+python3 scripts/cookflow.py recipes --query 鲈鱼
+# 将下方的 RECIPE_ID 换成上一条命令返回的 recipe_id。
+python3 scripts/cookflow.py parse --recipe-id RECIPE_ID
+python3 scripts/cookflow.py schedule fixtures/v1/four-dish-normal.json > schedule.json
+python3 scripts/cookflow.py replan replan.json
+```
+
+`replan.json` 由 `schedule_request`（与当前排程对应的请求）、`current_schedule`（例如上一步生成的排程）和 `event` 组成，格式见 [重排请求 Schema](contracts/v1/schemas/replan-request.schema.json) 和 [延迟事件示例](contracts/v1/examples/event-request-v1.json)。把示例中的排程和任务 ID 替换为当前排程的实际 ID。
+
+CLI 使用 Python 标准库，默认连接 `http://127.0.0.1:8000`，可在子命令前用 `--base-url` 指定其他地址。解析使用确定性规则，以上命令均无需模型密钥。成功结果为 JSON，`parse --file`、`schedule`、`replan` 可用 `-` 从标准输入读取 JSON。
+
 ### 前端
 
 ```bash
